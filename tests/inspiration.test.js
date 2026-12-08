@@ -65,6 +65,23 @@ test('成功后可以连续再次生成，模型与密钥保持一致且每次�
     assert.equal(JSON.stringify(snapshot), before);
 });
 
+test('Gemini 灵感请求使用 Google 接口和对应思考参数，达到限额时不会查询 DeepSeek 余额', async () => {
+    let calls = 0;
+    await assert.rejects(Inspiration.requestRecommendations({ ...snapshot, model: 'gemini-3.5-flash-lite', apiKey: 'gemini-test-only' }, {
+        fetch: async (url, options) => {
+            calls++;
+            assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+            assert.equal(options.headers.Authorization, 'Bearer gemini-test-only');
+            const body = JSON.parse(options.body);
+            assert.equal(body.reasoning_effort, 'low');
+            assert.equal(body.thinking, undefined);
+            assert.deepEqual(body.response_format, { type: 'json_object' });
+            return response({ error: { message: 'Insufficient balance' } }, 429);
+        },
+    }), error => error.status === 429 && Inspiration.describeError(error).includes('Google AI Studio'));
+    assert.equal(calls, 1);
+});
+
 test('402且账户可调用时仅精简重试一次，后续正常请求仍可成功', async () => {
     const calls = [];
     const replies = [rejected(), balance(true), success(), success()];

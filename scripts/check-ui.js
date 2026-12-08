@@ -85,7 +85,7 @@ async function main() {
         await send('Runtime.enable');
         await send('Page.enable');
         await send('Network.enable');
-        await send('Network.setBlockedURLs', { urls:['*api.deepseek.com*'] });
+        await send('Network.setBlockedURLs', { urls:['*api.deepseek.com*', '*generativelanguage.googleapis.com*'] });
         await send('Page.bringToFront');
         await send('Emulation.setTouchEmulationEnabled', { enabled:true, maxTouchPoints:1 });
         const evaluate = async expression => {
@@ -310,6 +310,21 @@ async function main() {
                 assert.equal(layout,true,'Assessment '+key+' must fit and allow saving at '+width+'x'+height);
             }
             if(width===390){await evaluate('document.querySelector(".room-experience-scroll").scrollTop=0');await screenshot('room-assessment-v350');}
+        }
+        if (process.argv.includes('--gemini')) {
+            await resize(390, 844);
+            const result = await evaluate(`(${require('../tests/gemini-browser.js').toString()})()`);
+            await send('Page.reload');
+            for (let i = 0; i < 60; i++) {
+                if (await evaluate('document.getElementById("modelSelect")?.value === "gemini-3.8-flash"')) break;
+                await delay(100);
+                if (i === 59) throw new Error('Gemini story model was not restored after reload');
+            }
+            assert.equal(await evaluate('document.getElementById("apiKeyInput").value'), 'gemini-fixture-only');
+            assert.equal(await evaluate('document.getElementById("maxOutputSelect").value'), '384000');
+            assert.equal(exceptions.length, 0, 'Gemini runtime errors: ' + JSON.stringify(exceptions));
+            console.log(`PASS Gemini credential isolation, simulated requests, and reload (${result} checks)`);
+            return;
         }
         if(process.argv.includes('--rooms')) {
             await resize(390,844);await click('#homeStoryList [data-work-id="ui-story"]');

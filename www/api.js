@@ -5,6 +5,33 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
     'use strict';
 
+    const GEMINI_PROVIDER = {
+        apiUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+        models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
+        keyPlaceholder: 'Google AI Studio API Key',
+        keyHint: '输入你的 Gemini API Key，仅存储在本地浏览器',
+        supportsJsonMode: true,
+        maxOutputTokens: 65536,
+    };
+
+    function isGeminiModel(model) {
+        return GEMINI_PROVIDER.models.includes(model);
+    }
+
+    function setThinkingOptions(body, thinkingMode, reasoningEffort) {
+        if (isGeminiModel(body.model)) {
+            body.reasoning_effort = thinkingMode === 'enabled' && reasoningEffort !== 'low' ? 'high' : 'low';
+        } else {
+            body.thinking = { type: thinkingMode };
+            if (thinkingMode === 'enabled' && ['low', 'high', 'max'].includes(reasoningEffort)) {
+                body.reasoning_effort = reasoningEffort;
+            }
+        }
+        return body;
+    }
+
+    const GEMINI_QUOTA_MESSAGE = 'Gemini 请求达到速率或额度限制（429），请在 Google AI Studio 查看当前项目的可用配额。';
+
     // The timeout measures silence, not total generation time. SSE heartbeats
     // keep long thinking/writing requests alive without limiting their length.
     function createRequestScope(options = {}) {
@@ -252,5 +279,6 @@
         };
     }
 
-    return { createRequestScope, readResponseText, readCompletionStream, completionInfo, completionError, createUsageTracker, createTaskMetrics, createAuxiliaryCache };
+    return { GEMINI_PROVIDER, GEMINI_QUOTA_MESSAGE, isGeminiModel, setThinkingOptions,
+        createRequestScope, readResponseText, readCompletionStream, completionInfo, completionError, createUsageTracker, createTaskMetrics, createAuxiliaryCache };
 });

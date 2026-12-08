@@ -2207,7 +2207,7 @@
                 <div class="library-page-heading"><h2>我的</h2><p>管理全局 API、模型、外观与存储设置。</p></div>
                 <div id="mySettingsMount"></div>
                 <div class="my-section-title">应用信息</div>
-                <div class="my-version-card"><strong>星陽之语 3.6.1</strong><br>峰值判定与完成证据放宽</div>
+                <div class="my-version-card"><strong>星陽之语 3.7.0</strong><br>新增 Gemini 模型</div>
             </section>
         </main>
         <nav class="bottom-nav" aria-label="主导航">
@@ -2247,6 +2247,10 @@
                             <optgroup label="DeepSeek">
                                 <option value="deepseek-flash">DeepSeek V4.1 Flash-1017（快速、经济）</option>
                                 <option value="deepseek-v4-pro">DeepSeek V4 Pro 0813（质量优先）</option>
+                            </optgroup>
+                            <optgroup label="Gemini">
+                                <option value="gemini-3.8-flash">Gemini 3.8 Flash（免费额度）</option>
+                                <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite（免费额度）</option>
                             </optgroup>
                         </select>
 
@@ -3093,22 +3097,18 @@
 
             if(!RoomEngine || !window.StarlightRoomUI)throw new Error('房间现场模块加载失败');
 
-            // DeepSeek 沿用 OpenAI Chat Completions 消息格式。
+            // 模型服务商沿用 OpenAI Chat Completions 消息格式。
             const API_PROVIDERS = Object.freeze({
                 deepseek: {
-                    name: 'DeepSeek',
                     apiUrl: 'https://api.deepseek.com/v1/chat/completions',
                     defaultModel: 'deepseek-flash',
-                    models: [
-                        { id: 'deepseek-flash', label: 'DeepSeek V4.1 Flash-1017（快速、经济）' },
-                        { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro 0813（质量优先）' },
-                    ],
+                    models: ['deepseek-flash', 'deepseek-v4-pro'],
                     keyPlaceholder: 'sk-...',
                     keyHint: '输入你的 DeepSeek API Key，仅存储在本地浏览器',
-                    supportsDeepSeekThinking: true,
                     supportsJsonMode: true,
                     maxOutputTokens: null,
                 },
+                gemini: API.GEMINI_PROVIDER,
             });
 
             const LEGACY_STORAGE_KEY = 'deepseek_chat_platform_v2';
@@ -3122,6 +3122,7 @@
                 apiProvider: 'deepseek',
                 apiKeys: {
                     deepseek: '',
+                    gemini: '',
                 },
                 providerModels: {
                     deepseek: 'deepseek-flash',
@@ -3166,10 +3167,11 @@
             let maintenanceBusy = false;
             const worldProgress = StarlightWorldProgress.create({
                 ai:window.StarlightWorldBookAI,
-                works:() => [...appData.agents.map(work => ({mode:'story',work})), ...appData.rooms.map(work => ({mode:'room',work}))],
+                works:() => [...appData.agents.map(work => ({mode:'story',work})), ...appData.rooms.map(work => ({mode:'room',work}))]
+                    .filter(({mode}) => getApiKey(getActiveModel(mode))),
                 getWork:(mode,id) => (mode === 'room' ? appData.rooms : appData.agents).find(work => work.id === id),
                 blocked:() => maintenanceBusy || isGenerating || refinementBusy || !$roomModalLoading.hidden,
-                ready:() => !storageReadFailed && !!appData.apiKey,
+                ready:() => !storageReadFailed && !!(getApiKey(getActiveModel('story')) || getApiKey(getActiveModel('room'))),
                 request:(messages,mode,{structured,recovery}) => callDeepSeekJSON(messages,{
                     mode,maxTokens:6000,structured,purpose:recovery?'世界书进展补救':'世界书进展整理',independent:true,
                 }),
@@ -3324,6 +3326,7 @@
 
             function saveData() {
                 if (storageReadFailed || maintenanceBusy) return;
+                syncApiSelection();
                 appData.updatedAt = Date.now();
                 try {
                     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(getSettingsSnapshot()));
@@ -3336,7 +3339,8 @@
                 }, 160);
             }
 
-            function normalizeDeepSeekModel(modelId) {
+            function normalizeModel(modelId) {
+                if (API.isGeminiModel(modelId)) return modelId;
                 const aliases = {
                     'deepseek-v4-flash': 'deepseek-flash',
                     'deepseek-v4-flash-vision-exp': 'deepseek-flash',
@@ -3344,26 +3348,29 @@
                     'deepseek-reasoner': 'deepseek-flash',
                 };
                 const candidate = aliases[modelId] || modelId;
-                return API_PROVIDERS.deepseek.models.some(model => model.id === candidate)
+                return API_PROVIDERS.deepseek.models.includes(candidate)
                     ? candidate
                     : API_PROVIDERS.deepseek.defaultModel;
             }
 
+            function loadModelSettings(saved) {
+                const legacyProvider = saved.apiProvider || 'deepseek';
+                const fallbackModel = saved.providerModels?.deepseek
+                    || (legacyProvider === 'deepseek' ? saved.model : '')
+                    || appData.providerModels.deepseek;
+                for (const provider of Object.keys(API_PROVIDERS)) {
+                    const key = saved.apiKeys?.[provider] ?? (legacyProvider === provider ? saved.apiKey : undefined);
+                    if (typeof key === 'string') appData.apiKeys[provider] = key;
+                }
+                appData.storyModel = normalizeModel(saved.storyModel || fallbackModel);
+                appData.roomModel = normalizeModel(saved.roomModel || fallbackModel);
+                appData.providerModels.deepseek = normalizeModel(fallbackModel);
+                return fallbackModel;
+            }
+
             function normalizeLoadedData(parsed) {
                 if (!parsed || typeof parsed !== 'object') return;
-                const legacyUsesDeepSeek = !parsed.apiProvider || parsed.apiProvider === 'deepseek';
-                const legacyModel = parsed.providerModels?.deepseek
-                    || (legacyUsesDeepSeek ? parsed.model : '')
-                    || API_PROVIDERS.deepseek.defaultModel;
-                appData.apiProvider = 'deepseek';
-                appData.apiKeys = {
-                    deepseek: String(parsed.apiKeys?.deepseek || (legacyUsesDeepSeek ? parsed.apiKey : '') || ''),
-                };
-                appData.storyModel = normalizeDeepSeekModel(parsed.storyModel || legacyModel);
-                appData.roomModel = normalizeDeepSeekModel(parsed.roomModel || legacyModel);
-                appData.providerModels = { deepseek: appData.storyModel };
-                appData.apiKey = appData.apiKeys.deepseek;
-                appData.model = appData.storyModel;
+                const legacyModel = loadModelSettings(parsed);
                 appData.storyGlobalPrompt = parsed.storyGlobalPrompt || parsed.globalPrompt || appData.storyGlobalPrompt;
                 appData.storyNaturalStylePrompt = typeof parsed.storyNaturalStylePrompt === 'string'
                     ? parsed.storyNaturalStylePrompt
@@ -3433,19 +3440,7 @@
 
                 normalizeLoadedData(loaded);
                 if (settingsBackup && Number(settingsBackup.updatedAt) > appData.updatedAt) {
-                    const backupUsesDeepSeek = !settingsBackup.apiProvider || settingsBackup.apiProvider === 'deepseek';
-                    const backupKey = settingsBackup.apiKeys?.deepseek
-                        || (backupUsesDeepSeek ? settingsBackup.apiKey : '');
-                    const backupModel = settingsBackup.providerModels?.deepseek
-                        || (backupUsesDeepSeek ? settingsBackup.model : '')
-                        || getActiveModel();
-                    appData.apiProvider = 'deepseek';
-                    appData.apiKeys = { deepseek: String(backupKey || appData.apiKeys.deepseek || '') };
-                    appData.storyModel = normalizeDeepSeekModel(settingsBackup.storyModel || backupModel);
-                    appData.roomModel = normalizeDeepSeekModel(settingsBackup.roomModel || backupModel);
-                    appData.providerModels = { deepseek: appData.storyModel };
-                    appData.apiKey = appData.apiKeys.deepseek;
-                    appData.model = appData.storyModel;
+                    const backupModel = loadModelSettings(settingsBackup);
                     appData.storyGlobalPrompt = settingsBackup.storyGlobalPrompt || settingsBackup.globalPrompt || appData.storyGlobalPrompt;
                     if (typeof settingsBackup.storyNaturalStylePrompt === 'string' || typeof settingsBackup.naturalStylePrompt === 'string') {
                         appData.storyNaturalStylePrompt = settingsBackup.storyNaturalStylePrompt || settingsBackup.naturalStylePrompt;
@@ -3470,8 +3465,7 @@
                         appData.currentRoomId = settingsBackup.currentRoomId || null;
                     }
                 }
-                appData.model = getActiveModel();
-                appData.providerModels.deepseek = appData.model;
+                syncApiSelection();
 
                 if (appData.currentAgentId && !appData.agents.find(a => a.id === appData.currentAgentId)) {
                     appData.currentAgentId = appData.agents[0]?.id || null;
@@ -3666,8 +3660,6 @@
                     appData.currentAgentId = id;
                     storyRenderedMessageRange = null;
                 }
-                appData.model = getActiveModel();
-                appData.providerModels.deepseek = appData.model;
                 const nextTarget = appData.activeMode === 'room' ? getCurrentRoom() : getCurrentAgent();
                 const savedReading = Workspace.normalizeReading(nextTarget?.readingPosition, getActiveMessages().length);
                 if (savedReading && !savedReading.atLatest) setMessageRenderRange(Workspace.pageRange(getActiveMessages().length, Math.max(0, savedReading.index - 40), MESSAGE_PAGE_SIZE));
@@ -4107,7 +4099,7 @@
                 const profile = getSelectedStyleProfile();
                 if (!profile) return;
                 if (!appData.apiKey) {
-                    showToast('请先在“我的”中设置 DeepSeek API Key', 'error');
+                    showToast('请先在“我的”中设置 API Key', 'error');
                     return;
                 }
                 const sourceText = $styleSourceTextInput.value.trim();
@@ -4210,7 +4202,7 @@
                 const profile = getSelectedStyleProfile();
                 if (!profile) return;
                 if (!appData.apiKey) {
-                    showToast('请先在“我的”中设置 DeepSeek API Key', 'error');
+                    showToast('请先在“我的”中设置 API Key', 'error');
                     return;
                 }
                 try {
@@ -4416,19 +4408,14 @@
                     : appData.storyMemorySettings;
             }
 
-            function getActiveModel() {
-                return normalizeDeepSeekModel(
-                    appData.activeMode === 'room' ? appData.roomModel : appData.storyModel
-                );
+            function getActiveModel(mode = appData.activeMode) {
+                return normalizeModel(mode === 'room' ? appData.roomModel : appData.storyModel);
             }
 
             function setActiveModel(modelId) {
-                const normalized = normalizeDeepSeekModel(modelId);
+                const normalized = normalizeModel(modelId);
                 if (appData.activeMode === 'room') appData.roomModel = normalized;
                 else appData.storyModel = normalized;
-                // 保留旧字段作为向后兼容快照，但请求始终读取当前页面的独立模型。
-                appData.model = normalized;
-                appData.providerModels.deepseek = normalized;
             }
 
             function setActiveMode(mode) {
@@ -4436,8 +4423,6 @@
                 if (!canChangeConversationTarget()) return;
                 if (appData.activeMode === nextMode) return;
                 appData.activeMode = nextMode;
-                appData.model = getActiveModel();
-                appData.providerModels.deepseek = appData.model;
                 resetScrollIntent();
                 saveData();
                 updateModeUI();
@@ -6696,15 +6681,43 @@
             }
 
             // ==================== API调用与长期记忆整理 ====================
-            function getApiProviderConfig() {
-                return API_PROVIDERS.deepseek;
+            function getApiProviderId(model) {
+                return API.isGeminiModel(model) ? 'gemini' : 'deepseek';
             }
 
-            function getApiRequestHeaders() {
+            function getApiProviderConfig(model = getActiveModel()) {
+                return API_PROVIDERS[getApiProviderId(model)];
+            }
+
+            function getApiKey(model) {
+                return appData.apiKeys[getApiProviderId(model)] || '';
+            }
+
+            function syncApiSelection() {
+                const model = getActiveModel();
+                const provider = getApiProviderId(model);
+                appData.model = model;
+                appData.apiProvider = provider;
+                appData.apiKey = getApiKey(model);
+                appData.providerModels[provider] = model;
+            }
+
+            function getApiRequestHeaders(apiKey) {
                 return {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${appData.apiKey}`,
+                    'Authorization': `Bearer ${apiKey}`,
                 };
+            }
+
+            async function readApiError(response, request, model, apiKey, fallback) {
+                const body = await API.readResponseText(response, { signal: request.signal, onActivity: request.touch });
+                if (response.status === 429 && API.isGeminiModel(model)) return new Error(API.GEMINI_QUOTA_MESSAGE);
+                let message = `${fallback} (${response.status})`;
+                try {
+                    const payload = JSON.parse(body);
+                    message = (Array.isArray(payload) ? payload[0] : payload)?.error?.message || message;
+                } catch (error) {}
+                return new Error(String(message).split(apiKey).join('[已隐藏密钥]'));
             }
 
             function recordApiUsage(usage) {
@@ -6728,22 +6741,19 @@
             function getRequestOptions(overrides = {}) {
                 const settings = Memory.normalizeConfig(overrides.mode === 'story' ? appData.storyMemorySettings :
                     overrides.mode === 'room' ? appData.roomMemorySettings : getActiveMemorySettings());
-                const provider = getApiProviderConfig();
+                const model = getActiveModel(overrides.mode);
+                const provider = getApiProviderConfig(model);
                 const requestedMaxTokens = overrides.maxTokens ?? settings.maxOutputTokens;
                 const options = {
-                    model: overrides.mode === 'room' ? normalizeDeepSeekModel(appData.roomModel) :
-                        overrides.mode === 'story' ? normalizeDeepSeekModel(appData.storyModel) : getActiveModel(),
+                    model,
                     temperature: overrides.temperature ?? 0.72,
                     max_tokens: provider.maxOutputTokens
                         ? Math.min(requestedMaxTokens, provider.maxOutputTokens)
                         : requestedMaxTokens,
                 };
                 if(overrides.structured&&provider.supportsJsonMode)options.response_format={type:'json_object'};
-                if (provider.supportsDeepSeekThinking) {
-                    options.thinking = { type: overrides.thinkingMode || settings.thinkingMode };
-                    if(options.thinking.type==='enabled'&&['low','high','max'].includes(overrides.reasoningEffort))options.reasoning_effort=overrides.reasoningEffort;
-                }
-                return options;
+                const thinkingMode = overrides.thinkingMode || settings.thinkingMode;
+                return { body: API.setThinkingOptions(options, thinkingMode, overrides.reasoningEffort), thinkingMode };
             }
 
             function fitRequestBudget(options,messages) {
@@ -6753,38 +6763,35 @@
             }
 
             async function callDeepSeekAPI(messages, onChunk, onDone, onError, overrides = {}) {
-                if (!appData.apiKey) {
+                const { body: requestOptions, thinkingMode } = getRequestOptions(overrides);
+                const { model } = requestOptions;
+                const apiKey = getApiKey(model);
+                if (!apiKey) {
                     onError(new Error('请先设置API Key'));
                     return;
                 }
                 const request = API.createRequestScope();
                 abortController = request.controller;
-                const apiUrl = getApiProviderConfig().apiUrl;
-                const requestOptions = getRequestOptions(overrides);
+                const apiUrl = getApiProviderConfig(model).apiUrl;
                 const metricStart=performance.now();let metricUsage=null,metricStatus='failed',metricInfo=null;
 
                 try {
                     Object.assign(requestOptions,fitRequestBudget(requestOptions,messages));
                     const response = await fetch(apiUrl, {
                         method: 'POST',
-                        headers: getApiRequestHeaders(),
+                        headers: getApiRequestHeaders(apiKey),
                         body: JSON.stringify({
                             ...requestOptions,
                             messages: messages,
                             stream: true,
+                            ...(API.isGeminiModel(model) ? { stream_options: { include_usage: true } } : {}),
                         }),
                         signal: request.signal,
                     });
                     request.touch();
 
                     if (!response.ok) {
-                        const errorBody = await API.readResponseText(response, { signal: request.signal, onActivity: request.touch });
-                        let errorMsg = `API请求失败 (${response.status})`;
-                        try {
-                            const errJson = JSON.parse(errorBody);
-                            errorMsg = errJson.error?.message || errorMsg;
-                        } catch (e) {}
-                        throw new Error(errorMsg);
+                        throw await readApiError(response, request, model, apiKey, 'API请求失败');
                     }
 
                     const result = await API.readCompletionStream(response, {
@@ -6794,14 +6801,14 @@
                     });
                     recordApiUsage(result.usage);
                     metricUsage=result.usage;
-                    const validationOptions={structured:requestOptions.response_format?.type==='json_object',thinkingMode:requestOptions.thinking?.type,maxTokens:requestOptions.max_tokens};
+                    const validationOptions={structured:requestOptions.response_format?.type==='json_object',thinkingMode,maxTokens:requestOptions.max_tokens};
                     metricInfo=API.completionInfo(result,validationOptions);
                     const completionError=API.completionError(result,validationOptions);
                     if(completionError)throw completionError;
                     metricStatus='success';
                     await onDone(result.content, { finishReason: result.finishReason, usage: result.usage, responseInfo:metricInfo });
                 } catch (error) {
-                    if(!metricInfo&&error.responseInfo)metricInfo={...error.responseInfo,thinking:requestOptions.thinking?.type,format:requestOptions.response_format?.type==='json_object'?'json':'text',outputLimit:requestOptions.max_tokens};
+                    if(!metricInfo&&error.responseInfo)metricInfo={...error.responseInfo,thinking:thinkingMode,format:requestOptions.response_format?.type==='json_object'?'json':'text',outputLimit:requestOptions.max_tokens};
                     error = request.error(error);
                     if (error.name === 'AbortError') {
                         metricStatus='cancelled';
@@ -6829,50 +6836,44 @@
             }
 
             async function callDeepSeekJSON(messages, overrides = {}) {
-                if (!appData.apiKey) throw new Error('请先设置 API Key');
-                const cacheKey=overrides.cache?JSON.stringify([appData.apiKey,getActiveModel(),overrides,messages]):null;
+                const model = getActiveModel(overrides.mode);
+                const apiKey = getApiKey(model);
+                if (!apiKey) throw new Error('请先设置 API Key');
+                const cacheKey=overrides.cache?JSON.stringify([apiKey,model,overrides,messages]):null;
                 const cached=cacheKey?auxiliaryCache.get(cacheKey):undefined;
                 if(cached!==undefined){showToast('输入未变化，复用本次打开期间的分析结果（未新增请求）','info');return cached;}
                 const metricStart=performance.now();let metricUsage=null,metricStatus='failed',metricInfo=null;
                 const request = API.createRequestScope({signal:overrides.signal});
                 if(!overrides.independent)abortController = request.controller;
                 try {
-                    const provider = getApiProviderConfig();
                     const requestBody = {
                         ...getRequestOptions({
                             mode: overrides.mode,
                             temperature: overrides.temperature ?? 0.1,
                             maxTokens: overrides.maxTokens ?? 8000,
                             thinkingMode: 'disabled',
-                        }),
+                            structured: overrides.structured !== false,
+                        }).body,
                         messages,
                         stream: false,
                     };
-                    if (provider.supportsJsonMode && overrides.structured!==false) {
-                        requestBody.response_format = { type: 'json_object' };
-                    }
                     Object.assign(requestBody,fitRequestBudget(requestBody,messages));
-                    const response = await fetch(provider.apiUrl, {
+                    const response = await fetch(getApiProviderConfig(model).apiUrl, {
                         method: 'POST',
-                        headers: getApiRequestHeaders(),
+                        headers: getApiRequestHeaders(apiKey),
                         body: JSON.stringify(requestBody),
                         signal: request.signal,
                     });
                     request.touch();
                     if (!response.ok) {
-                        const errorBody = await API.readResponseText(response, { signal: request.signal, onActivity: request.touch });
-                        let errorMessage = `结构化AI请求失败 (${response.status})`;
-                        try {
-                            errorMessage = JSON.parse(errorBody).error?.message || errorMessage;
-                        } catch (error) {}
-                        throw new Error(errorMessage);
+                        throw await readApiError(response, request, model, apiKey, '结构化AI请求失败');
                     }
                     const result = JSON.parse(await API.readResponseText(response, { signal: request.signal, onActivity: request.touch }));
                     recordApiUsage(result.usage);
                     metricUsage=result.usage;
                     const content = result.choices?.[0]?.message?.content;
                     const completion={content,finishReason:result.choices?.[0]?.finish_reason,usage:result.usage,reasoningChars:typeof result.choices?.[0]?.message?.reasoning_content==='string'?result.choices[0].message.reasoning_content.length:0};
-                    const validationOptions={structured:requestBody.response_format?.type==='json_object',thinkingMode:requestBody.thinking?.type,maxTokens:requestBody.max_tokens,requireStop:true};
+                    const validationOptions={structured:requestBody.response_format?.type==='json_object',thinkingMode:'disabled',maxTokens:requestBody.max_tokens,requireStop:true};
                     metricInfo=API.completionInfo(completion,validationOptions);
                     const completionError=API.completionError(completion,validationOptions);
                     if(completionError)throw completionError;
@@ -7841,6 +7842,10 @@
             }
 
             async function refreshApiBalance() {
+                if (getApiProviderId(getActiveModel()) === 'gemini') {
+                    window.open('https://aistudio.google.com/rate-limit', '_blank', 'noopener,noreferrer');
+                    return;
+                }
                 if (activeBalanceRequest) return;
                 const apiKey = appData.apiKey;
                 if (!apiKey) return showToast('请先在“我的”中设置 API Key', 'error');
@@ -8210,26 +8215,33 @@
             // Room channel switching is owned by the room controller; it never generates on a tab click.
 
             function refreshModelSettingsUI() {
-                appData.apiProvider = 'deepseek';
-                appData.model = getActiveModel();
-                appData.apiKey = appData.apiKeys.deepseek || '';
-                appData.providerModels.deepseek = appData.model;
+                syncApiSelection();
                 const provider = getApiProviderConfig();
                 $apiKeyInput.placeholder = provider.keyPlaceholder;
                 $apiKeyHint.textContent = provider.keyHint;
                 $apiKeyInput.value = appData.apiKey;
-                $modelSelect.replaceChildren();
-                const group = document.createElement('optgroup');
-                group.label = provider.name;
-                provider.models.forEach(model => {
-                    const option = document.createElement('option');
-                    option.value = model.id;
-                    option.textContent = model.label;
-                    group.appendChild(option);
-                });
-                $modelSelect.appendChild(group);
-                $modelSelect.value = getActiveModel();
-                $modelBadge.textContent = getActiveModel();
+                $modelSelect.value = appData.model;
+                $modelBadge.textContent = appData.model;
+                if ($modelSelect.dataset.provider !== appData.apiProvider) {
+                    $modelSelect.dataset.provider = appData.apiProvider;
+                    resetApiBalanceStatus();
+                }
+            }
+
+            function resetApiBalanceStatus(keyUpdated = false) {
+                activeBalanceRequest?.controller.abort();
+                activeBalanceRequest = null;
+                $btnRefreshApiBalance.disabled = $btnInspirationBalance.disabled = false;
+                const isGemini = appData.apiProvider === 'gemini';
+                $btnRefreshApiBalance.textContent = $btnInspirationBalance.textContent = isGemini ? '查看配额' : '查询余额';
+                if (isGemini) {
+                    $apiBalanceStatus.textContent = $inspirationBalanceStatus.textContent = '在 Google AI Studio 查看项目的 Gemini API 配额';
+                } else if (keyUpdated) {
+                    $apiBalanceStatus.textContent = $inspirationBalanceStatus.textContent = '密钥已更新，请重新查询余额';
+                } else {
+                    $apiBalanceStatus.textContent = '查询当前 API Key 对应账户的可用余额';
+                    $inspirationBalanceStatus.textContent = '使用与当前剧情相同的 API Key 和模型';
+                }
             }
 
             function syncSettingsControls() {
@@ -8240,8 +8252,7 @@
                 $longMemoryToggle.checked = settings.enabled;
                 document.getElementById('roomContextSettings').hidden = appData.activeMode !== 'room';
                 $roomContextProfile.value = settings.roomContextProfile || 'balanced';
-                $modelSelect.value = getActiveModel();
-                $modelBadge.textContent = getActiveModel();
+                refreshModelSettingsUI();
                 $naturalStyleToggle.checked = appData.storyMemorySettings.naturalStyle;
                 $naturalStylePromptInput.value = appData.storyNaturalStylePrompt;
                 $globalPromptInput.value = appData.storyGlobalPrompt;
@@ -8250,22 +8261,16 @@
             $apiKeyInput.addEventListener('input', () => {
                 auxiliaryCache.clear();
                 cancelInspiration();
-                if (activeBalanceRequest) activeBalanceRequest.controller.abort();
-                activeBalanceRequest = null;
-                $btnRefreshApiBalance.disabled = $btnInspirationBalance.disabled = false;
-                $apiBalanceStatus.textContent = $inspirationBalanceStatus.textContent = '密钥已更新，请重新查询余额';
-                appData.apiKey = $apiKeyInput.value.trim();
-                appData.apiKeys.deepseek = appData.apiKey;
+                resetApiBalanceStatus(true);
+                appData.apiKeys[getApiProviderId(getActiveModel())] = $apiKeyInput.value.trim();
                 worldProgress.wake();
                 saveData();
                 updateSendButton();
             });
             $modelSelect.addEventListener('change', () => {
-                appData.apiProvider = 'deepseek';
                 setActiveModel($modelSelect.value);
                 refreshModelSettingsUI();
                 saveData();
-                $modelBadge.textContent = getActiveModel();
                 updateSendButton();
             });
             $thinkingModeSelect.addEventListener('change', () => {
@@ -8333,9 +8338,7 @@
                 worldProgress.wake();
                 applyTheme(); 
 
-                refreshModelSettingsUI();
                 syncSettingsControls();
-                $modelBadge.textContent = getActiveModel();
                 
                 renderAgentsList();
                 renderRoomsList();

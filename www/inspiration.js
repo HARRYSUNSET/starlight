@@ -70,15 +70,14 @@
                 '【用户希望的方向】\n' + (clip(source.direction, budget.direction) || '请给出自然、克制且彼此有差异的候选。'),
             ].join('\n\n') },
         ];
-        return {
+        return RequestAPI.setThinkingOptions({
             model: source.model,
             messages,
             stream: false,
-            thinking: { type: 'disabled' },
             response_format: { type: 'json_object' },
             max_tokens: budget.output,
             temperature: 0.72,
-        };
+        }, 'disabled');
     }
 
     function normalizeSuggestions(input) {
@@ -158,6 +157,24 @@
         };
     }
 
+    async function fetchChat(body, key, options) {
+        const isGemini = RequestAPI.isGeminiModel(body.model);
+        try {
+            return await fetchJson(isGemini ? RequestAPI.GEMINI_PROVIDER.apiUrl : CHAT_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+                body: JSON.stringify(body), signal: options.signal,
+            }, options);
+        } catch (error) {
+            if (isGemini) {
+                error.provider = 'gemini';
+                error.balanceInsufficient = false;
+            }
+            if (error.message?.includes(key)) error.message = error.message.split(key).join('[已隐藏密钥]');
+            throw error;
+        }
+    }
+
     async function requestRecommendations(snapshot, options) {
         const settings = options || {};
         const key = String(snapshot?.apiKey || '').trim();
@@ -174,11 +191,7 @@
             };
             attempts.push(diagnostic);
             try {
-                const result = await fetchJson(CHAT_URL, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-                    body: JSON.stringify(body), signal: settings.signal,
-                }, settings);
+                const result = await fetchChat(body, key, settings);
                 const content = result.choices?.[0]?.message?.content;
                 if (!content) throw new Error('这次返回了空候选，请重新生成');
                 let parsed;
@@ -221,8 +234,8 @@
             return 'DeepSeek 返回余额不足，但尚未核实账户状态。请点击“查询余额”核对当前 API Key 对应账户。';
         }
         if (error?.status === 401) return 'API Key 验证失败，请在“我的”中检查密钥。';
-        if (error?.status === 429) return '请求过于频繁，请稍后重新生成。';
-        if (error?.status >= 500) return 'DeepSeek 服务暂时异常，请稍后重新生成。';
+        if (error?.status === 429) return error.provider === 'gemini' ? RequestAPI.GEMINI_QUOTA_MESSAGE : '请求过于频繁，请稍后重新生成。';
+        if (error?.status >= 500) return `${error.provider === 'gemini' ? 'Gemini' : 'DeepSeek'} 服务暂时异常，请稍后重新生成。`;
         if (error instanceof TypeError) return '网络连接失败，请检查网络后重新生成。';
         return String(error?.message || '生成失败，请重新生成').replace(/sk-[\w-]+/g, '[已隐藏密钥]');
     }
@@ -335,7 +348,7 @@
         const suffixNote=profile.fixedSuffix?'固定结尾要求由客户端原样附加，draft不要重复生成：'+profile.fixedSuffix:'';
         let maxTokens=Math.min(32768,Math.max(3000,Math.ceil(targetChars*2.2+1000)));
         if(Number(s.maxOutputTokens)>0)maxTokens=Math.min(maxTokens,Number(s.maxOutputTokens));
-        const request={model:s.model,stream:false,thinking:{type:'disabled'},response_format:{type:'json_object'},temperature:.72,max_tokens:maxTokens,
+        const request={model:s.model,stream:false,response_format:{type:'json_object'},temperature:.72,max_tokens:maxTokens,
             messages:[{role:'system',content:[...SANDBOX_RULES,
                 '只生成一份可以直接发送给剧情AI的完整章节提示词，不要输出小说正文、推荐说明、候选列表或思考过程。',
                 '学习用户安排章节的表达、段落、视角和细节密度。小说正文的文风设定只约束后续故事，不要把提示词写成小说。',
@@ -352,13 +365,13 @@
                 samples||'【写法范例】尚无合适的长篇用户输入，采用自然连贯的章节安排文字。',
             ].join('\n\n')}]};
         if(Number(s.contextWindow)>0&&Memory.estimateMessagesTokens(request.messages)+maxTokens>s.contextWindow)throw new Error('所选模型的上下文不足，请缩短目标篇幅后再生成');
-        return request;
+        return RequestAPI.setThinkingOptions(request, 'disabled');
     }
     async function requestStructured(snapshot, body, options={}) {
         const key=String(snapshot?.apiKey||'').trim();if(!key)throw new Error('请先在“我的”中设置 API Key');
         const diagnostic={model:body.model,inputTokensEstimate:Memory.estimateMessagesTokens(body.messages),maxOutputTokens:body.max_tokens};
         try{
-            const result=await fetchJson(CHAT_URL,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${key}`},body:JSON.stringify(body),signal:options.signal},options);
+            const result=await fetchChat(body,key,options);
             if(options.signal?.aborted)throw new DOMException('请求已取消','AbortError');
             const choice=result.choices?.[0];
             if(choice?.finish_reason&&choice.finish_reason!=='stop'){const error=new Error('返回内容未完整结束，请调整篇幅或重新生成；不会自动重试');error.usage=result.usage;throw error;}
