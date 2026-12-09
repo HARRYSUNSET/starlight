@@ -18,6 +18,38 @@
         return GEMINI_PROVIDER.models.includes(model);
     }
 
+    function prepareChatMessages(model, messages) {
+        const gemini = isGeminiModel(model);
+        const instructions = [];
+        const conversation = [];
+        for (const { roomHistory, ...message } of messages) {
+            if (gemini && message.role === 'system') {
+                // Give Gemini's compatibility endpoint one system message. Keep scene
+                // records at their original points in the conversation as contextual data.
+                if (roomHistory) conversation.push({ ...message, role: 'user' });
+                else instructions.push(message.content);
+            } else {
+                conversation.push(message);
+            }
+        }
+        if (instructions.length) conversation.unshift({ role: 'system', content: instructions.join('\n\n') });
+        if (gemini && conversation.findLast(({ content }) =>
+            typeof content === 'string' ? content.trim() : content?.length)?.role !== 'user') {
+            // Older histories can end on a model turn when regenerating a reply.
+            conversation.push({ role: 'user', content: '请根据已有设定和上下文完成本轮任务。' });
+        }
+        return conversation;
+    }
+
+    function prepareChatRequest(body) {
+        const request = { ...body, messages: prepareChatMessages(body.model, body.messages) };
+        if (isGeminiModel(body.model)) {
+            delete request.temperature;
+            if (body.stream) request.stream_options = { include_usage: true };
+        }
+        return request;
+    }
+
     function setThinkingOptions(body, thinkingMode, reasoningEffort) {
         if (isGeminiModel(body.model)) {
             body.reasoning_effort = thinkingMode === 'enabled' && reasoningEffort !== 'low' ? 'high' : 'low';
@@ -279,6 +311,6 @@
         };
     }
 
-    return { GEMINI_PROVIDER, GEMINI_QUOTA_MESSAGE, isGeminiModel, setThinkingOptions,
+    return { GEMINI_PROVIDER, GEMINI_QUOTA_MESSAGE, isGeminiModel, prepareChatRequest, setThinkingOptions,
         createRequestScope, readResponseText, readCompletionStream, completionInfo, completionError, createUsageTracker, createTaskMetrics, createAuxiliaryCache };
 });

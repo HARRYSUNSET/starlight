@@ -1,4 +1,4 @@
-module.exports=async function writingSkillBrowser(){
+module.exports=async function writingSkillBrowser(geminiModel){
     const checks=[],assert=(value,label)=>{if(!value)throw new Error(label);checks.push(label);};
     const node=s=>{const n=document.querySelector(s);if(!n)throw new Error('Missing '+s);return n;};
     const settle=async()=>{await StarlightMotion.whenIdle();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));};
@@ -16,10 +16,15 @@ module.exports=async function writingSkillBrowser(){
         await click('#btnHamburger');await click('[data-home-tab="story"]');await click('#homeStoryList [data-work-id="ui-story"]');
         const before=await read(),roomSnapshot=JSON.stringify(before.rooms.map(r=>r.styleInfluence)),originalCount=work(before).conversations.length;
         window.fetch=async(url,options)=>{
-            if(new URL(url,location.href).hostname!=='api.deepseek.com')return fetchBefore(url,options);
+            const hostname = geminiModel ? 'generativelanguage.googleapis.com' : 'api.deepseek.com';
+            if(new URL(url,location.href).hostname!==hostname)return fetchBefore(url,options);
             const body=JSON.parse(options.body);requests.push(body);
             if(responseMode==='cancel')return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('Stopped','AbortError')),{once:true}));
-            if(responseMode==='failed')throw new Error('Mock failure');
+            if(responseMode==='failed'){
+                if(geminiModel)return Response.json({error:{message:'This model is currently experiencing high demand.'}},{status:503});
+                throw new Error('Mock failure');
+            }
+            if(responseMode==='quota')return Response.json({error:{message:'Quota exhausted'}},{status:429});
             if(body.stream)return stream(responseMode==='length'?'尚未完成的候选正文。':'「我找到了！」\n\n她把钥匙递过去，又接着刚才的话往下说。',responseMode==='length'?'length':'stop');
             const result={suggested_name:'手机写作技能测试',suggested_strength:100,summary:'对白与叙述自然交错。',factors:[{name:'回应',instruction:'按本次交流目的接话。'}],
                 writing_skill:{rules:StarlightWritingSkill.DIMENSIONS.map(d=>({id:d.id,observation:'样本展示'+d.name,method:d.name+'随情境变化，不固定配额。',whenNot:'本轮明确要求优先',scenes:['日常'],evidenceIds:[StarlightWritingSkill.sourceSamples(source)[0].id]}))}};
@@ -31,6 +36,11 @@ module.exports=async function writingSkillBrowser(){
         const profileCount=(await read()).styleProfiles.length;
         await click('#btnAnalyzeStyle');await wait(()=>!!document.querySelector('#writingSkillUser')&&!node('#btnAnalyzeStyle').disabled);
         assert(requests.length===1,'一键分析只有一次模型请求');
+        if (geminiModel) {
+            const body = requests[0];
+            assert(body.model===geminiModel && body.response_format?.type==='json_object' && !body.stream &&
+                body.reasoning_effort==='low' && body.temperature===undefined,'文风因子使用所选 Gemini 模型与 JSON 模式');
+        }
         assert(requests[0].messages.some(m=>m.content.includes(source)&&m.content.includes(notes)),'完整原文和用户标点要求进入同次分析');
         assert(document.querySelectorAll('[data-writing-rule]').length===10,'十类写法可展开查看和编辑');
         assert(node('#writingSkillUser').value===notes,'用户指定要求独立保存');
@@ -66,6 +76,13 @@ module.exports=async function writingSkillBrowser(){
         const cancelCount=requests.length;await new Promise(r=>setTimeout(r,100));assert(requests.length===cancelCount,'取消不自动重试');
         responseMode='failed';await click('#btnAnalyzeStyle');await wait(()=>!node('#btnAnalyzeStyle').disabled);
         assert(JSON.stringify((await read()).styleProfiles.find(p=>p.id===selected()).skill)===baseline,'分析失败保留原档案');
+        if (geminiModel) {
+            assert(node('#toastContainer').textContent.includes('high demand'),'Gemini 503 显示原始错误');
+            const beforeQuota = requests.length;
+            responseMode='quota';await click('#btnAnalyzeStyle');await wait(()=>!node('#btnAnalyzeStyle').disabled);
+            assert(requests.length===beforeQuota+1 && node('#toastContainer').textContent.includes('429'),'Gemini 429 显示配额且不重试');
+            assert(JSON.stringify((await read()).styleProfiles.find(p=>p.id===selected()).skill)===baseline,'达到 Gemini 限额时保留原文风因子');
+        }
         await click('#btnResetStyleProfile');assert(node('#styleSourceNotesInput').value===notes,'重置恢复分析基线与补充要求');
         responseMode='normal';await click('#btnStyleLabClose');
         const start=requests.length;input('#messageInput','请按设定写完整一章，至少三千字。');await click('#btnSend');

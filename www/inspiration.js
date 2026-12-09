@@ -163,7 +163,7 @@
             return await fetchJson(isGemini ? RequestAPI.GEMINI_PROVIDER.apiUrl : CHAT_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-                body: JSON.stringify(body), signal: options.signal,
+                body: JSON.stringify(RequestAPI.prepareChatRequest(body)), signal: options.signal,
             }, options);
         } catch (error) {
             if (isGemini) {

@@ -1,5 +1,5 @@
 // Isolated real-browser integration checks, with deterministic fabricated API responses.
-module.exports = async function checkWorkspaceInBrowser() {
+module.exports = async function checkWorkspaceInBrowser(geminiModel) {
     const checks=[];
     const assert=(value,label)=>{if(!value)throw new Error(label);checks.push(label);};
     const wait=async condition=>{for(let i=0;i<100;i++){if(await condition())return;await new Promise(r=>setTimeout(r,30));}throw new Error('Workspace check timed out');};
@@ -47,13 +47,15 @@ module.exports = async function checkWorkspaceInBrowser() {
         assert(!!document.querySelector(`[data-message-index="${reading.index}"]`),'重进作品恢复原阅读窗口');
 
         window.fetch=async(url,options)=>{
-            if(new URL(url,location.href).hostname!=='api.deepseek.com')return savedFetch(url,options);
+            const hostname = geminiModel ? 'generativelanguage.googleapis.com' : 'api.deepseek.com';
+            if(new URL(url,location.href).hostname!==hostname)return savedFetch(url,options);
             const request=JSON.parse(options.body);requests.push(request);
             if(!request.stream)return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({summary:'松弛对白',factors:[{name:'接话',description:'先回应对方',instruction:'按当前交流目的接话',principle:'对白有来有往',scenes:['日常']}],examples:[{scene:'日常',context:'虚构的独立练习',text:'“吃什么？”“楼下那家？我还想点昨天的面。”',approved:true}],avoidances:['无依据的意象'],naturalnessChecks:['有实际回应']} )},finish_reason:'stop'}],usage:{prompt_tokens:120,completion_tokens:30}}),{headers:{'Content-Type':'application/json'}});
             const text='本地测试候选：她把书合上。“今天先到这里，走吧。”';
             return new Response('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\ndata: '+JSON.stringify({choices:[{delta:{},finish_reason:'stop'}],usage:{prompt_tokens:120,completion_tokens:30}})+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
         };
         await click('#btnStyleLab');
+        if (!document.querySelector('#styleProfileList .style-profile-item.active')) await click('#btnAddStyleProfile');
         input('#styleSourceTextInput','参考小说中的测试对白与叙述。'.repeat(80));
         await click('#btnAnalyzeStyle');
         await wait(()=>!document.querySelector('#btnAnalyzeStyle').disabled);
@@ -63,12 +65,29 @@ module.exports = async function checkWorkspaceInBrowser() {
         input('#styleProfileStrengthRange','100');await click('#btnApplyStyle');
         input('#styleProfileStrengthRange','50');
         assert(document.querySelector('#styleAppliedStatus').textContent.includes('实际强度 100%')&&document.querySelector('#styleAppliedStatus').textContent.includes('尚未应用'),'库中强度与实际快照强度明确分开');
-        document.querySelector('#stylePreviewModeSelect').value='practice';
         const beforePreview=await read();
+        const previewMode = document.querySelector('#stylePreviewModeSelect');
+        if (geminiModel) {
+            for (const mode of ['custom', 'current']) {
+                previewMode.value = mode;
+                await click('#btnGenerateStylePreview');
+                await wait(()=>!document.querySelector('#btnGenerateStylePreview').disabled);
+                const request = requests.at(-1);
+                assert(request.model===geminiModel && request.stream &&
+                    request.messages[1].content.includes('只读设定快照') === (mode==='current'),
+                'Gemini 参考文本携带所选预览范围');
+            }
+        }
+        previewMode.value='practice';
+        const comparisonStart = requests.length;
         await click('#btnCompareStyle');
         await wait(()=>!document.querySelector('#btnCompareStyle').disabled);
-        assert(requests.filter(r=>r.stream).length===2,'A/B 仅手动产生两次试写请求');
-        assert(requests.filter(r=>r.stream).every(r=>r.messages.some(m=>m.content.includes('只读快照'))),'实战预览添加只读沙盒边界');
+        const comparisonRequests = requests.slice(comparisonStart);
+        assert(comparisonRequests.length===2 && comparisonRequests.every(r=>r.stream),'A/B 仅手动产生两次试写请求');
+        assert(comparisonRequests.every(r=>r.messages.some(m=>m.content.includes('只读快照'))),'实战预览添加只读沙盒边界');
+        if (geminiModel) assert(comparisonRequests.every(r=>r.model===geminiModel &&
+            r.messages.filter(message=>message.role==='system').length===1 && r.messages.at(-1).role==='user'),
+        'Gemini 两次试写都包含完整系统提示与本轮试写要求');
         const afterPreview=await read();
         assert(story(afterPreview).conversations.length===originalCount&&JSON.stringify(story(beforePreview).memory)===JSON.stringify(story(afterPreview).memory),'A/B 预览不污染正式消息和记忆');
         promptAnswers=['更喜欢 B 的自然接话'];await click('[data-style-vote="b"]');
@@ -80,6 +99,8 @@ module.exports = async function checkWorkspaceInBrowser() {
         document.querySelector('#messagesContainer [data-message-index]:last-of-type')?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
         await settle();await click('[data-message-action="refine"]');
         await click('#refineGenerate');await wait(()=>!document.querySelector('#refineAccept').disabled);
+        if (geminiModel) assert(requests.at(-1).model===geminiModel && requests.at(-1).stream===true &&
+            requests.at(-1).messages.at(-1).content.includes('选定原文'),'精修将选定原文发给当前 Gemini 模型');
         assert(story(await read()).conversations.at(-1).content===story(afterPreview).conversations.at(-1).content,'精修候选不自动替换正文');
         await click('#refineAccept');
         await wait(async()=>story(await read()).conversations.at(-1).previousVersions.length===1);

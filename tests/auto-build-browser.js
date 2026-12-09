@@ -1,4 +1,4 @@
-module.exports=async function autoBuildBrowser(){
+module.exports=async function autoBuildBrowser(geminiModel){
     const checks=[],assert=(v,label)=>{if(!v)throw new Error(label);checks.push(label);};
     const node=s=>{const n=document.querySelector(s);if(!n)throw new Error('Missing '+s);return n;};
     const settle=async()=>{await StarlightMotion.whenIdle();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));};
@@ -12,7 +12,8 @@ module.exports=async function autoBuildBrowser(){
         await click('#btnHamburger');await click('[data-home-tab="story"]');await click('#homeStoryList [data-work-id="ui-story"]');
         const before=await read(),count=work(before).conversations.length,rooms=JSON.stringify(before.rooms);
         window.fetch=async(url,options)=>{
-            if(new URL(url,location.href).hostname!=='api.deepseek.com')return beforeFetch(url,options);
+            const hostname = geminiModel ? 'generativelanguage.googleapis.com' : 'api.deepseek.com';
+            if(new URL(url,location.href).hostname!==hostname)return beforeFetch(url,options);
             const body=JSON.parse(options.body);requests.push(body);
             const last=body.messages.findLast(m=>m.role==='user')?.content||'',number=last.match(/自动构筑 · 第(\d+)章/)?.[1]||'200';
             const content='第'+number+'章 清晨\n\n「早呀！」\n\n小夏把书包放在窗边，两人继续昨天的话题。';
@@ -32,6 +33,8 @@ module.exports=async function autoBuildBrowser(){
         await wait(async()=>work(await read()).autoBuild?.mode==='awaiting');
         let state=work(await read());
         assert(requests.length===1,'连点自动构筑仍只有一次正文请求');assert(state.conversations.length===count+2,'本章任务和完整正文一同保存');
+        if (geminiModel) assert(requests[0].model===geminiModel && requests[0].stream_options?.include_usage &&
+            requests[0].messages.filter(message=>message.role==='system').length===1,'自动构筑使用所选 Gemini 模型并保留系统设定');
         assert(state.conversations.at(-2).kind==='autoTask'&&state.conversations.at(-1).chapterNumber===200,'任务来源和独立章号持久化');
         assert(node('#inputArea').hidden&&node('#inputArea').inert&&!node('#autoBuildBar').hidden,'章末确认与输入框互斥');
         assert(node('#autoBuildContinue')&&node('#autoBuildPause'),'完成后仅等待继续或暂停');

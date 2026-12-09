@@ -18,6 +18,10 @@ if (!chrome) throw new Error('Chrome not found; set STARLIGHT_CHROME_PATH to its
 const outputIndex = process.argv.indexOf('--screenshots');
 const outputDir = outputIndex >= 0 ? path.resolve(process.argv[outputIndex + 1]) : null;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const testStoryModel = process.argv.find(arg => arg.startsWith('--story-model='))?.split('=')[1];
+if (testStoryModel && !require('../www/api.js').isGeminiModel(testStoryModel)) {
+    throw new Error('Select a supported Gemini model for --story-model');
+}
 
 async function main() {
     const profile = await fsp.mkdtemp(path.join(os.tmpdir(), 'starlight-ui-'));
@@ -106,6 +110,50 @@ async function main() {
                 participants:[{ id:'member-a', name:'小夏', personaPrompt:'同班同学', relationshipPolicy:{enabled:false} },{ id:'member-b', name:'小秋', personaPrompt:'图书委员', relationshipPolicy:{enabled:false} }],
                 messages:conversations.map((message,index) => ({ ...message, id:`room-msg-${index}`, speakerId:message.role === 'assistant' ? 'member-a' : null })) }],
         };
+        if (testStoryModel) {
+            fixture.storyModel = testStoryModel;
+            fixture.apiKeys = { gemini:'gemini-fixture-only' };
+            if (process.argv.includes('--auto-build')) fixture.storyMemorySettings.maxOutputTokens = 384000;
+        }
+        if (process.argv.includes('--gemini')) {
+            const entry = value => ({ fields: [{ label: '记录', value }] });
+            fixture.storyMemorySettings.enabled = true;
+            fixture.roomMemorySettings.enabled = true;
+            Object.assign(fixture.agents[0], {
+                characterPrompt: '星盏档案员会修旧钟。',
+                memory: { core: '长期记忆：雾桥约定。' },
+                worldBook: {
+                    initialEntries: [entry('白塔每周关闭一次。')],
+                    progressEntries: [entry('铜钥匙已交给信使。')],
+                },
+            });
+            fixture.agents.push({
+                id: 'gemini-long-story', name: '剧情长期记忆测试', characterPrompt: '钟楼档案员核对旧记录。',
+                conversations: Array.from({ length: 16 }, (_, index) => index % 2
+                    ? { role: 'assistant', content: `钟摆记录第${index}条。${'档案员逐页检查纸质记录，确认钟楼留下的线索。'.repeat(370)}` }
+                    : { role: 'user', content: `继续核对第${index}条记录。` }),
+                memory: { core: '前一次约定：保存纸质档案。' },
+            });
+            const room = fixture.rooms[0];
+            room.participants[0].personaPrompt = '小夏掌管试音器。';
+            Object.assign(room, {
+                worldBook: {
+                    initialEntries: [entry('钟楼不对外开放。'), {
+                        ...entry('小秋知道暗格位置。'), knowledgeScope: 'private', characterIds: ['member-b'],
+                    }],
+                    progressEntries: [entry('已修好发条。')],
+                },
+                sharedMemory: { core: '共同记得修钟约定。' },
+                characterMemories: {
+                    'member-a': { core: '小夏记得钟匠的称呼。' },
+                    'member-b': { core: '小秋记得暗格的钥匙。' },
+                },
+                messages: [
+                    { id: 'room-fixture-user', role: 'user', content: '到了钟楼。' },
+                    { id: 'room-fixture-event', role: 'system', kind: 'narration', content: '长廊的挂钟响了。' },
+                ],
+            });
+        }
         if (previousRoot) fixture.rooms.push({
             id:'upgrade-double',roomType:'double',name:'旧房间',userPersona:'钟表匠',draft:'还没发出的半句话',
             participants:[{id:'a',name:'林柯',personaPrompt:'在钟楼值夜',privateGoal:'藏好钟钥匙',relationshipPolicy:{enabled:false,baseline:'旧同事'}}],
@@ -252,11 +300,11 @@ async function main() {
             let editorChecks = 0;
             for (const [width, height] of [[320,568],[844,390]]) {
                 await resize(width,height);
-                const result = await evaluate(`(${require('../tests/worldbook-editor-browser.js').toString()})()`);
+                const result = await evaluate(`(${require('../tests/worldbook-editor-browser.js').toString()})(${JSON.stringify(testStoryModel)})`);
                 editorChecks += result.checks;
             }
             await resize(390,844);
-            const result = await evaluate(`(${require('../tests/worldbook-flow-browser.js').toString()})()`);
+            const result = await evaluate(`(${require('../tests/worldbook-flow-browser.js').toString()})(${JSON.stringify(testStoryModel)})`);
             await send('Page.reload');
             await delay(500);
             await evaluate(`window.__qaReadState=async()=>{const db=await StarlightPersistence.openDatabase({name:'starlight_chat_database'});try{return await StarlightPersistence.readState(db);}finally{db.close();}};`);
@@ -343,7 +391,7 @@ async function main() {
         if(process.argv.includes('--auto-build')) {
             await resize(390,844);await click('#homeStoryList [data-work-id="ui-story"]');
             await evaluate(`window.__qaReadState=async()=>{const db=await StarlightPersistence.openDatabase({name:'starlight_chat_database'});try{return await StarlightPersistence.readState(db);}finally{db.close();}};`);
-            const result=await evaluate(`(${require('../tests/auto-build-browser.js').toString()})()`);
+            const result=await evaluate(`(${require('../tests/auto-build-browser.js').toString()})(${JSON.stringify(testStoryModel)})`);
             console.log('PASS focused auto build: '+result.checks+' checks');
             for(const [width,height] of [[320,568],[844,390],[390,844]]){
                 await resize(width,height);await settle();
@@ -361,13 +409,22 @@ async function main() {
             await resize(390,844);
             await click('#homeStoryList [data-work-id="ui-story"]');
             await evaluate(`window.__qaReadState=async()=>{const db=await StarlightPersistence.openDatabase({name:'starlight_chat_database'});try{return await StarlightPersistence.readState(db);}finally{db.close();}};`);
-            const result=await evaluate(`(${require('../tests/writing-skill-browser.js').toString()})()`);
+            const result=await evaluate(`(${require('../tests/writing-skill-browser.js').toString()})(${JSON.stringify(testStoryModel)})`);
             console.log('PASS focused writing skills: '+result.checks+' checks');
             await click('#btnStyleLab');await click(`[data-style-profile-id="${result.profileId}"]`);
             await checkWritingLayout();
             await evaluate('document.querySelector("#styleAnalysisCard").scrollIntoView({block:"start"})');
             await screenshot('writing-skill-v260');
             assert.equal(exceptions.length,0,'Runtime errors: '+JSON.stringify(exceptions));
+            return;
+        }
+        if (process.argv.includes('--workspace')) {
+            await resize(390, 844);
+            await click('#homeStoryList [data-work-id="ui-story"]');
+            await evaluate(`window.__qaReadState=async()=>{const db=await StarlightPersistence.openDatabase({name:'starlight_chat_database'});try{return await StarlightPersistence.readState(db);}finally{db.close();}};`);
+            const result = await evaluate(`(${require('../tests/workspace-browser.js').toString()})(${JSON.stringify(testStoryModel)})`);
+            assert.equal(exceptions.length, 0, 'Workspace runtime errors: ' + JSON.stringify(exceptions));
+            console.log('PASS focused style A/B, refinement, and workspace: ' + result.checks + ' checks');
             return;
         }
         for (const [width,height] of [[320,568],[390,844],[844,390]]) {

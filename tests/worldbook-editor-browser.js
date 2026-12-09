@@ -1,4 +1,4 @@
-module.exports = async function worldBookEditorBrowser() {
+module.exports = async function worldBookEditorBrowser(geminiModel) {
     const checks = [];
     const assert = (value, label) => {
         if (!value) throw new Error(label);
@@ -39,8 +39,9 @@ module.exports = async function worldBookEditorBrowser() {
     const requests = [];
     let pending = null;
     let replyMode = 'second-fails';
+    const hostname = geminiModel ? 'generativelanguage.googleapis.com' : 'api.deepseek.com';
     window.fetch = async (url, options) => {
-        if (new URL(url, location.href).hostname !== 'api.deepseek.com') return beforeFetch(url, options);
+        if (new URL(url, location.href).hostname !== hostname) return beforeFetch(url, options);
         const body = JSON.parse(options.body);
         const source = JSON.parse(body.messages.at(-1).content).source;
         requests.push(source);

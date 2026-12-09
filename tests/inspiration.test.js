@@ -75,6 +75,7 @@ test('Gemini 灵感请求使用 Google 接口和对应思考参数，达到限�
             const body = JSON.parse(options.body);
             assert.equal(body.reasoning_effort, 'low');
             assert.equal(body.thinking, undefined);
+            assert.equal(body.temperature, undefined);
             assert.deepEqual(body.response_format, { type: 'json_object' });
             return response({ error: { message: 'Insufficient balance' } }, 429);
         },

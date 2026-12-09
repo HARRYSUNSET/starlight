@@ -2,6 +2,49 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const API = require('../www/api.js');
 
+test('Gemini 合并系统提示并保留场景记录的顺序，DeepSeek 使用原有消息格式', () => {
+    const messages = [
+        { role: 'system', content: '角色设定' },
+        { role: 'system', content: '世界书与长期记忆' },
+        { role: 'user', content: '开始' },
+        { role: 'system', roomHistory: true, content: '房间中的既有事件记录：门响了。' },
+        { role: 'assistant', content: '我去看看。' },
+        { role: 'system', content: '本轮校准' },
+        { role: 'user', content: '继续' },
+    ];
+    for (const model of API.GEMINI_PROVIDER.models) {
+        const body = API.prepareChatRequest({ model, messages, temperature: 0.72, stream: true });
+        assert.equal(body.temperature, undefined);
+        assert.deepEqual(body.stream_options, { include_usage: true });
+        assert.deepEqual(body.messages, [
+            { role: 'system', content: '角色设定\n\n世界书与长期记忆\n\n本轮校准' },
+            messages[2],
+            { role: 'user', content: messages[3].content },
+            messages[4],
+            messages[6],
+        ]);
+    }
+    const deepSeek = API.prepareChatRequest({ model: 'deepseek-flash', messages, temperature: 0.72 });
+    assert.equal(deepSeek.temperature, 0.72);
+    assert.deepEqual(deepSeek.messages,
+        messages.map(({ role, content }) => ({ role, content })));
+    assert.equal(messages[3].roomHistory, true);
+});
+
+test('Gemini 保留旧历史里的最后一条模型回复，并以新用户轮结束请求', () => {
+    const messages = [
+        { role: 'system', content: '继续剧情' },
+        { role: 'user', content: '你去哪里？' },
+        { role: 'assistant', content: '我去白塔。' },
+    ];
+    const body = API.prepareChatRequest({ model: 'gemini-3.8-flash', messages, stream: false,
+        response_format: { type: 'json_object' } });
+    assert.deepEqual(body.messages.slice(0, -1), messages);
+    assert.equal(body.messages.at(-1).role, 'user');
+    assert.deepEqual(body.response_format, { type: 'json_object' });
+    assert.equal(body.stream_options, undefined);
+});
+
 test('任务分类记录失败与取消、不虚构缺失用量，统计不包含原文',()=>{
     const metrics=API.createTaskMetrics();
     metrics.record('剧情正文',100,{prompt_tokens:10,completion_tokens:5},'success');

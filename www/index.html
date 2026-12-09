@@ -2207,7 +2207,7 @@
                 <div class="library-page-heading"><h2>我的</h2><p>管理全局 API、模型、外观与存储设置。</p></div>
                 <div id="mySettingsMount"></div>
                 <div class="my-section-title">应用信息</div>
-                <div class="my-version-card"><strong>星陽之语 3.7.0</strong><br>新增 Gemini 模型</div>
+                <div class="my-version-card"><strong>星陽之语 3.7.1</strong><br>修复 Gemini 剧情上下文兼容</div>
             </section>
         </main>
         <nav class="bottom-nav" aria-label="主导航">
@@ -4373,7 +4373,7 @@
             function getAutoBuildUI() {
                 if(!autoBuildUI) autoBuildUI=StarlightAutoBuildUI.create({
                     document,core:StarlightAutoBuild,motion:Motion,
-                    outputLimit:()=>Memory.normalizeConfig(appData.storyMemorySettings).maxOutputTokens,
+                    outputLimit:()=>getRequestOptions({mode:'story'}).body.max_tokens,
                     work:()=>appData.activeMode==='story'?getCurrentAgent():null,
                     busy:()=>isGenerating||styleLabBusy||maintenanceBusy||refinementBusy||inspirationUI?.busy,
                     canStart:()=>{if(storageReadFailed)return false;if(!appData.apiKey){showToast('请先在“我的”中设置 API Key','error');return false;}return true;},
@@ -6756,10 +6756,10 @@
                 return { body: API.setThinkingOptions(options, thinkingMode, overrides.reasoningEffort), thinkingMode };
             }
 
-            function fitRequestBudget(options,messages) {
+            function fitRequestBudget(maxTokens,messages) {
                 const available=1000000-Memory.estimateMessagesTokens(messages)-4096;
                 if(available<1000)throw new Error('本次设定与上下文预计超过模型窗口，请减少本轮输入或上下文预算；原文保持不变');
-                return {...options,max_tokens:Math.min(options.max_tokens,available)};
+                return Math.min(maxTokens,available);
             }
 
             async function callDeepSeekAPI(messages, onChunk, onDone, onError, overrides = {}) {
@@ -6776,16 +6776,13 @@
                 const metricStart=performance.now();let metricUsage=null,metricStatus='failed',metricInfo=null;
 
                 try {
-                    Object.assign(requestOptions,fitRequestBudget(requestOptions,messages));
+                    const requestBody = API.prepareChatRequest({ ...requestOptions, messages, stream: true });
+                    requestBody.max_tokens = fitRequestBudget(requestBody.max_tokens, requestBody.messages);
+                    requestOptions.max_tokens = requestBody.max_tokens;
                     const response = await fetch(apiUrl, {
                         method: 'POST',
                         headers: getApiRequestHeaders(apiKey),
-                        body: JSON.stringify({
-                            ...requestOptions,
-                            messages: messages,
-                            stream: true,
-                            ...(API.isGeminiModel(model) ? { stream_options: { include_usage: true } } : {}),
-                        }),
+                        body: JSON.stringify(requestBody),
                         signal: request.signal,
                     });
                     request.touch();
@@ -6846,7 +6843,7 @@
                 const request = API.createRequestScope({signal:overrides.signal});
                 if(!overrides.independent)abortController = request.controller;
                 try {
-                    const requestBody = {
+                    const requestBody = API.prepareChatRequest({
                         ...getRequestOptions({
                             mode: overrides.mode,
                             temperature: overrides.temperature ?? 0.1,
@@ -6856,8 +6853,8 @@
                         }).body,
                         messages,
                         stream: false,
-                    };
-                    Object.assign(requestBody,fitRequestBudget(requestBody,messages));
+                    });
+                    requestBody.max_tokens = fitRequestBudget(requestBody.max_tokens, requestBody.messages);
                     const response = await fetch(getApiProviderConfig(model).apiUrl, {
                         method: 'POST',
                         headers: getApiRequestHeaders(apiKey),

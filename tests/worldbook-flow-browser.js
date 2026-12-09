@@ -1,4 +1,4 @@
-module.exports = async function worldBookFlowBrowser() {
+module.exports = async function worldBookFlowBrowser(geminiModel) {
     let checks = 0;
     function check(value, label) {
         if (!value) throw new Error(label);
@@ -52,7 +52,8 @@ module.exports = async function worldBookFlowBrowser() {
     let badProgress = false;
     window.confirm = () => true;
     window.fetch = async (url, options) => {
-        if (new URL(url,location.href).hostname !== 'api.deepseek.com') return originalFetch(url,options);
+        const hostname = new URL(url,location.href).hostname;
+        if (hostname !== 'api.deepseek.com' && (!geminiModel || hostname !== 'generativelanguage.googleapis.com')) return originalFetch(url,options);
         const body = JSON.parse(options.body);
         requests.push(body);
         if (body.stream) return stream(body.response_format ? JSON.stringify({expression:'点点头',speech:dialogueFact}) : responseText);
@@ -99,8 +100,9 @@ module.exports = async function worldBookFlowBrowser() {
         await click('#btnSend');
         await wait(async () => texts((await findWork('story')).worldBook.progressEntries).includes(storyFact),'普通正文写入进展');
         check(extractions.length === 2 && extractions.every(job=>job.source===storyFact),'空白时只重试当前的正式剧情正文');
-        check(extractions[0].body.thinking.type === 'disabled' && extractions[0].body.response_format.type === 'json_object','独立非思考结构化整理');
-        check(!extractions[1].body.response_format && extractions[1].body.thinking.type === 'disabled','补救不改变模型思考模式，只解除服务端 JSON 过滤');
+        const fastMode = body => geminiModel ? body.model === geminiModel && body.reasoning_effort === 'low' : body.thinking.type === 'disabled';
+        check(fastMode(extractions[0].body) && extractions[0].body.response_format.type === 'json_object','独立低思考结构化整理');
+        check(!extractions[1].body.response_format && fastMode(extractions[1].body),'补救不改变模型思考模式，只解除服务端 JSON 过滤');
         responseText = rewriteFact;
         await action('regenerate');
         await wait(async () => texts((await findWork('story')).worldBook.progressEntries).includes(rewriteFact),'改写后的进展');
@@ -112,6 +114,8 @@ module.exports = async function worldBookFlowBrowser() {
         await wait(async () => texts((await findWork('story')).worldBook.progressEntries).includes(rewriteFact),'自动构筑的正式章节');
         story = await findWork('story');
         check(story.autoBuild.mode === 'awaiting' && story.worldBook.progressEntries.length === 1,'构筑章末确认与增量整理可同时工作');
+        if (geminiModel) check(requests.every(body => body.model === geminiModel && body.temperature === undefined),
+            '剧情建档、正文和进展提取均使用所选 Gemini 模型');
         await click('#autoBuildPause');
         const frozen = JSON.stringify(story.worldBook);
         await click('#btnHamburger');

@@ -357,7 +357,7 @@
     }
 
     function roomMessageForModel(room, message, currentMemberId) {
-        if(message.kind==='control'||message.kind==='intimacy-node')return {role:'system',content:'（历史操作／界面提示，不是已经发生的场景，不作为人物见闻。）'};
+        if(message.kind==='control'||message.kind==='intimacy-node')return {role:'system',roomHistory:true,content:'（历史操作／界面提示，不是已经发生的场景，不作为人物见闻。）'};
         if (message.role === 'user') {
             return { role: 'user', content: message.content };
         }
@@ -377,7 +377,7 @@
                 content: `房间中另一位角色“${member?.name || '角色'}”刚才的发言或可见行动如下。这里只是历史记录，不得替其继续发言：\n${cleaned}`,
             };
         }
-        return { role: 'system', content: `房间中的既有事件记录：${message.content}` };
+        return { role: 'system', roomHistory: true, content: `房间中的既有事件记录：${message.content}` };
     }
 
     function dialoguePayload(message) {
