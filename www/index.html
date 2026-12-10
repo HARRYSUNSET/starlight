@@ -2211,7 +2211,7 @@
                 <div class="library-page-heading"><h2>我的</h2><p>管理全局 API、模型、外观与存储设置。</p></div>
                 <div id="mySettingsMount"></div>
                 <div class="my-section-title">应用信息</div>
-                <div class="my-version-card"><strong>星陽之语 3.7.2</strong><br>剧情中断详情与未完成稿入口</div>
+                <div class="my-version-card"><strong>星陽之语 3.7.3</strong><br>Gemini 原生接口</div>
             </section>
         </main>
         <nav class="bottom-nav" aria-label="主导航">
@@ -6758,13 +6758,6 @@
                 appData.providerModels[provider] = model;
             }
 
-            function getApiRequestHeaders(apiKey) {
-                return {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${apiKey}`,
-                };
-            }
-
             async function readApiError(response, request, model, apiKey, fallback) {
                 const body = await API.readResponseText(response, { signal: request.signal, onActivity: request.touch });
                 let payload;
@@ -6834,10 +6827,11 @@
                     const requestBody = API.prepareChatRequest({ ...requestOptions, messages, stream: true });
                     requestBody.max_tokens = fitRequestBudget(requestBody.max_tokens, requestBody.messages);
                     requestOptions.max_tokens = requestBody.max_tokens;
-                    const response = await fetch(apiUrl, {
+                    const transport = API.createChatTransport(apiUrl, requestBody, apiKey);
+                    const response = await fetch(transport.url, {
                         method: 'POST',
-                        headers: getApiRequestHeaders(apiKey),
-                        body: JSON.stringify(requestBody),
+                        headers: transport.headers,
+                        body: transport.body,
                         signal: request.signal,
                     });
                     request.touch();
@@ -6851,6 +6845,7 @@
                         onActivity: request.touch,
                         onChunk,
                         apiKey,
+                        model,
                     });
                     recordApiUsage(result.usage);
                     metricUsage=result.usage;
@@ -6912,27 +6907,27 @@
                         stream: false,
                     });
                     requestBody.max_tokens = fitRequestBudget(requestBody.max_tokens, requestBody.messages);
-                    const response = await fetch(getApiProviderConfig(model).apiUrl, {
+                    const transport = API.createChatTransport(getApiProviderConfig(model).apiUrl, requestBody, apiKey);
+                    const response = await fetch(transport.url, {
                         method: 'POST',
-                        headers: getApiRequestHeaders(apiKey),
-                        body: JSON.stringify(requestBody),
+                        headers: transport.headers,
+                        body: transport.body,
                         signal: request.signal,
                     });
                     request.touch();
                     if (!response.ok) {
                         throw await readApiError(response, request, model, apiKey, '结构化AI请求失败');
                     }
-                    const result = JSON.parse(await API.readResponseText(response, { signal: request.signal, onActivity: request.touch }));
-                    recordApiUsage(result.usage);
-                    metricUsage=result.usage;
-                    const content = result.choices?.[0]?.message?.content;
-                    const completion={content,finishReason:result.choices?.[0]?.finish_reason,usage:result.usage,reasoningChars:typeof result.choices?.[0]?.message?.reasoning_content==='string'?result.choices[0].message.reasoning_content.length:0};
+                    const payload = JSON.parse(await API.readResponseText(response, { signal: request.signal, onActivity: request.touch }));
+                    const completion = API.readChatCompletion(payload, { model, apiKey, response });
+                    recordApiUsage(completion.usage);
+                    metricUsage=completion.usage;
                     const validationOptions={structured:requestBody.response_format?.type==='json_object',thinkingMode:'disabled',maxTokens:requestBody.max_tokens,requireStop:true};
                     metricInfo=API.completionInfo(completion,validationOptions);
                     const completionError=API.completionError(completion,validationOptions);
                     if(completionError)throw completionError;
                     let parsed;
-                    try{parsed=parseJsonResponse(content);}catch(error){throw Object.assign(new Error('模型返回的 JSON 格式不完整，原有数据未被覆盖。'),{code:'JSON_FORMAT'});}
+                    try{parsed=parseJsonResponse(completion.content);}catch(error){throw Object.assign(new Error('模型返回的 JSON 格式不完整，原有数据未被覆盖。'),{code:'JSON_FORMAT'});}
                     metricStatus='success';
                     if(cacheKey)auxiliaryCache.set(cacheKey,parsed);
                     return parsed;

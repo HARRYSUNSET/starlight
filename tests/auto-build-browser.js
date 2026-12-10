@@ -7,6 +7,7 @@ module.exports=async function autoBuildBrowser(geminiModel){
     const read=()=>window.__qaReadState(),work=s=>s.agents.find(a=>a.id==='ui-story');
     const wait=async fn=>{for(let i=0;i<200;i++){if(await fn())return;await new Promise(r=>setTimeout(r,30));}throw new Error('Auto build timed out');};
     const beforeFetch=window.fetch,beforeConfirm=window.confirm;const requests=[];let mode='normal';
+    const { readRequest, frame, respond } = window.__qaChatFixture;
     try{
         window.confirm=()=>true;
         await click('#btnHamburger');await click('[data-home-tab="story"]');await click('#homeStoryList [data-work-id="ui-story"]');
@@ -14,14 +15,13 @@ module.exports=async function autoBuildBrowser(geminiModel){
         window.fetch=async(url,options)=>{
             const hostname = geminiModel ? 'generativelanguage.googleapis.com' : 'api.deepseek.com';
             if(new URL(url,location.href).hostname!==hostname)return beforeFetch(url,options);
-            const body=JSON.parse(options.body);requests.push(body);
+            const body=readRequest(url,options);requests.push(body);
             const last=body.messages.findLast(m=>m.role==='user')?.content||'',number=last.match(/自动构筑 · 第(\d+)章/)?.[1]||'200';
             const content='第'+number+'章 清晨\n\n「早呀！」\n\n小夏把书包放在窗边，两人继续昨天的话题。';
-            const frame=text=>'data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n';
-            if(mode==='hold')return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode(frame('已经收到的中断片段。')));}}));
-            if(mode==='network')return new Response(frame('断网前的正文片段。'));
-            const reason=mode==='resource'?'insufficient_system_resource':mode==='length'?'length':'stop';
-            return new Response(frame(content)+'data: '+JSON.stringify({choices:[{delta:{},finish_reason:reason}],usage:{prompt_tokens:200,completion_tokens:100}})+'\n\ndata: [DONE]\n\n');
+            if(mode==='hold')return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode(frame(body,'已经收到的中断片段。')));}}));
+            if(mode==='network')return new Response(frame(body,'断网前的正文片段。'));
+            const reason=mode==='resource'?(geminiModel?'content_filter':'insufficient_system_resource'):mode==='length'?'length':'stop';
+            return respond(body,content,reason,{prompt_tokens:200,completion_tokens:100});
         };
         input('#messageInput','这是要保留的手动输入草稿');
         await click('#btnAutoBuildSettings');
@@ -33,7 +33,7 @@ module.exports=async function autoBuildBrowser(geminiModel){
         await wait(async()=>work(await read()).autoBuild?.mode==='awaiting');
         let state=work(await read());
         assert(requests.length===1,'连点自动构筑仍只有一次正文请求');assert(state.conversations.length===count+2,'本章任务和完整正文一同保存');
-        if (geminiModel) assert(requests[0].model===geminiModel && requests[0].stream_options?.include_usage &&
+        if (geminiModel) assert(requests[0].model===geminiModel && requests[0].stream &&
             requests[0].messages.filter(message=>message.role==='system').length===1,'自动构筑使用所选 Gemini 模型并保留系统设定');
         assert(state.conversations.at(-2).kind==='autoTask'&&state.conversations.at(-1).chapterNumber===200,'任务来源和独立章号持久化');
         assert(node('#inputArea').hidden&&node('#inputArea').inert&&!node('#autoBuildBar').hidden,'章末确认与输入框互斥');
@@ -54,7 +54,8 @@ module.exports=async function autoBuildBrowser(geminiModel){
         assert(work(await read()).conversations.at(-1).content===complete,'停止重生成保持原章');
         mode='resource';await click('#btnAutoBuild');await wait(async()=>work(await read()).autoBuild?.mode==='paused'&&requests.length===4);
         assert(work(await read()).conversations.length===count+4&&work(await read()).autoBuild.nextNumber===202,'服务端资源中断不入正式历史也不跳章');
-        assert(node('#storyGenerationError').open && node('#storyGenerationError pre').textContent.includes('insufficient_system_resource'),'自动构筑弹窗保留模型结束原因');
+        const upstreamReason=geminiModel?'PROHIBITED_CONTENT':'insufficient_system_resource';
+        assert(node('#storyGenerationError').open && node('#storyGenerationError pre').textContent.includes(upstreamReason),'自动构筑弹窗保留模型结束原因');
         await click('[data-error-close]');
         mode='network';await click('#btnAutoBuild');await wait(async()=>work(await read()).incompleteDraft?.text==='断网前的正文片段。');
         assert(work(await read()).conversations.length===count+4,'断网片段不污染正文');

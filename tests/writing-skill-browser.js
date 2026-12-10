@@ -10,7 +10,7 @@ module.exports=async function writingSkillBrowser(geminiModel){
     const source='“你带伞了吗？”\n\n“带了。”\n\n她拎起书包，又停在门口。\n\n“等我一下……”\n\n'+('两个人沿着走廊走了一段，话题仍接着刚才的事。\n\n“这边？”\n\n“嗯，就是这里。”\n\n').repeat(14);
     const notes='对白使用「」；犹豫时可以用……，被打断时可以用——；惊讶允许？！。';
     const requests=[];let responseMode='normal',exported;
-    const stream=(text,reason='stop')=>new Response('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\ndata: '+JSON.stringify({choices:[{delta:{},finish_reason:reason}],usage:{prompt_tokens:120,completion_tokens:50}})+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+    const { readRequest, respond } = window.__qaChatFixture;
     try{
         window.confirm=()=>true;
         await click('#btnHamburger');await click('[data-home-tab="story"]');await click('#homeStoryList [data-work-id="ui-story"]');
@@ -18,17 +18,17 @@ module.exports=async function writingSkillBrowser(geminiModel){
         window.fetch=async(url,options)=>{
             const hostname = geminiModel ? 'generativelanguage.googleapis.com' : 'api.deepseek.com';
             if(new URL(url,location.href).hostname!==hostname)return fetchBefore(url,options);
-            const body=JSON.parse(options.body);requests.push(body);
+            const body=readRequest(url,options);requests.push(body);
             if(responseMode==='cancel')return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('Stopped','AbortError')),{once:true}));
             if(responseMode==='failed'){
                 if(geminiModel)return Response.json({error:{message:'This model is currently experiencing high demand.'}},{status:503});
                 throw new Error('Mock failure');
             }
             if(responseMode==='quota')return Response.json({error:{message:'Quota exhausted'}},{status:429});
-            if(body.stream)return stream(responseMode==='length'?'尚未完成的候选正文。':'「我找到了！」\n\n她把钥匙递过去，又接着刚才的话往下说。',responseMode==='length'?'length':'stop');
+            if(body.stream)return respond(body,responseMode==='length'?'尚未完成的候选正文。':'「我找到了！」\n\n她把钥匙递过去，又接着刚才的话往下说。',responseMode==='length'?'length':'stop',{prompt_tokens:120,completion_tokens:50});
             const result={suggested_name:'手机写作技能测试',suggested_strength:100,summary:'对白与叙述自然交错。',factors:[{name:'回应',instruction:'按本次交流目的接话。'}],
                 writing_skill:{rules:StarlightWritingSkill.DIMENSIONS.map(d=>({id:d.id,observation:'样本展示'+d.name,method:d.name+'随情境变化，不固定配额。',whenNot:'本轮明确要求优先',scenes:['日常'],evidenceIds:[StarlightWritingSkill.sourceSamples(source)[0].id]}))}};
-            return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(result)},finish_reason:'stop'}],usage:{prompt_tokens:300,completion_tokens:300}}),{headers:{'Content-Type':'application/json'}});
+            return respond(body,JSON.stringify(result),'stop',{prompt_tokens:300,completion_tokens:300});
         };
         await click('#btnStyleLab');await click('#btnAddStyleProfile');
         input('#styleSourceTextInput',source);input('#styleSourceNotesInput',notes);

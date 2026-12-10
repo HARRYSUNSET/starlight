@@ -159,12 +159,20 @@
 
     async function fetchChat(body, key, options) {
         const isGemini = RequestAPI.isGeminiModel(body.model);
+        const request = RequestAPI.prepareChatRequest(body);
+        const transport = RequestAPI.createChatTransport(isGemini ? RequestAPI.GEMINI_PROVIDER.apiUrl : CHAT_URL, request, key);
         try {
-            return await fetchJson(isGemini ? RequestAPI.GEMINI_PROVIDER.apiUrl : CHAT_URL, {
+            const payload = await fetchJson(transport.url, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-                body: JSON.stringify(RequestAPI.prepareChatRequest(body)), signal: options.signal,
+                headers: transport.headers,
+                body: transport.body, signal: options.signal,
             }, options);
+            const completion = RequestAPI.readChatCompletion(payload, { model: body.model, apiKey: key });
+            if (isGemini) {
+                const error = RequestAPI.completionError(completion, { structured: true, requireStop: true, apiKey: key });
+                if (error) throw Object.assign(error, { usage: completion.usage, requestId: completion.apiDetails.requestId });
+            }
+            return completion;
         } catch (error) {
             if (isGemini) {
                 error.provider = 'gemini';
@@ -192,7 +200,7 @@
             attempts.push(diagnostic);
             try {
                 const result = await fetchChat(body, key, settings);
-                const content = result.choices?.[0]?.message?.content;
+                const content = result.content;
                 if (!content) throw new Error('这次返回了空候选，请重新生成');
                 let parsed;
                 try {
@@ -373,9 +381,8 @@
         try{
             const result=await fetchChat(body,key,options);
             if(options.signal?.aborted)throw new DOMException('请求已取消','AbortError');
-            const choice=result.choices?.[0];
-            if(choice?.finish_reason&&choice.finish_reason!=='stop'){const error=new Error('返回内容未完整结束，请调整篇幅或重新生成；不会自动重试');error.usage=result.usage;throw error;}
-            const content=String(choice?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
+            if(result.finishReason&&result.finishReason!=='stop'){const error=new Error('返回内容未完整结束，请调整篇幅或重新生成；不会自动重试');error.usage=result.usage;throw error;}
+            const content=String(result.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
             if(!content)throw Object.assign(new Error('这次返回为空，请重新生成'),{usage:result.usage});
             let parsed;try{parsed=JSON.parse(content);}catch(error){throw Object.assign(new Error('返回格式不完整，请重新生成；原有草稿保留'),{usage:result.usage});}
             return {parsed,usage:result.usage||null,diagnostics:[diagnostic]};

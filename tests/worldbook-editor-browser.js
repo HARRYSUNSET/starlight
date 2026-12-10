@@ -36,20 +36,19 @@ module.exports = async function worldBookEditorBrowser(geminiModel) {
         tool('.wb-source').dispatchEvent(new Event('input', { bubbles: true }));
     };
     const beforeFetch = window.fetch;
+    const { readRequest, respond } = window.__qaChatFixture;
     const requests = [];
     let pending = null;
     let replyMode = 'second-fails';
     const hostname = geminiModel ? 'generativelanguage.googleapis.com' : 'api.deepseek.com';
     window.fetch = async (url, options) => {
         if (new URL(url, location.href).hostname !== hostname) return beforeFetch(url, options);
-        const body = JSON.parse(options.body);
+        const body = readRequest(url, options);
         const source = JSON.parse(body.messages.at(-1).content).source;
         requests.push(source);
         const value = source.slice(0, 8);
         const payload = { entries: [{ fields: [{ label: '书中地点', value }], evidence: value }] };
-        const response = () => new Response(JSON.stringify({
-            choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(payload) } }],
-        }));
+        const response = () => respond(body, JSON.stringify(payload));
         if (replyMode === 'second-fails' && requests.length === 2) return new Response('{}', { status: 503 });
         if (replyMode === 'hold') {
             return new Promise((resolve, reject) => {

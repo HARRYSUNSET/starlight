@@ -6,7 +6,7 @@
     'use strict';
 
     const GEMINI_PROVIDER = {
-        apiUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+        apiUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
         models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
         keyPlaceholder: 'Google AI Studio API Key',
         keyHint: '输入你的 Gemini API Key，仅存储在本地浏览器',
@@ -24,7 +24,7 @@
         const conversation = [];
         for (const { roomHistory, ...message } of messages) {
             if (gemini && message.role === 'system') {
-                // Give Gemini's compatibility endpoint one system message. Keep scene
+                // Give Gemini one system instruction. Keep scene
                 // records at their original points in the conversation as contextual data.
                 if (roomHistory) conversation.push({ ...message, role: 'user' });
                 else instructions.push(message.content);
@@ -43,11 +43,34 @@
 
     function prepareChatRequest(body) {
         const request = { ...body, messages: prepareChatMessages(body.model, body.messages) };
-        if (isGeminiModel(body.model)) {
-            delete request.temperature;
-            if (body.stream) request.stream_options = { include_usage: true };
-        }
+        if (isGeminiModel(body.model)) delete request.temperature;
         return request;
+    }
+
+    function createChatTransport(apiUrl, body, apiKey) {
+        const headers = { 'Content-Type': 'application/json' };
+        if (!isGeminiModel(body.model)) {
+            headers.Authorization = `Bearer ${apiKey}`;
+            return { url: apiUrl, headers, body: JSON.stringify(body) };
+        }
+
+        headers['x-goog-api-key'] = apiKey;
+        const messages = body.messages.filter(({ content }) => typeof content === 'string' && content.trim());
+        const system = messages[0]?.role === 'system' ? messages.shift() : null;
+        const request = {
+            contents: messages.map(({ role, content }) => ({
+                role: role === 'assistant' ? 'model' : 'user',
+                parts: [{ text: content }],
+            })),
+            generationConfig: {
+                maxOutputTokens: body.max_tokens,
+                thinkingConfig: { thinkingLevel: body.reasoning_effort === 'high' ? 'HIGH' : 'LOW' },
+            },
+        };
+        if (system) request.systemInstruction = { parts: [{ text: system.content }] };
+        if (body.response_format?.type === 'json_object') request.generationConfig.responseMimeType = 'application/json';
+        const method = body.stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+        return { url: `${apiUrl}/${encodeURIComponent(body.model)}:${method}`, headers, body: JSON.stringify(request) };
     }
 
     function setThinkingOptions(body, thinkingMode, reasoningEffort) {
@@ -82,10 +105,60 @@
             providerStatus: diagnosticText(source?.status, apiKey),
             providerType: diagnosticText(source?.type, apiKey),
             providerMessage,
-            requestId: diagnosticText(entry?.request_id || source?.request_id ||
+            requestId: diagnosticText(entry?.request_id || source?.request_id || entry?.responseId ||
                 response?.headers?.get('x-request-id') || response?.headers?.get('x-goog-request-id'), apiKey),
         };
         return error;
+    }
+
+    const GEMINI_FILTER_REASONS = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'RECITATION', 'SPII', 'ESCALATION', 'PUP_LIMITED_DISABLED', 'JAILBREAK']);
+
+    function readGeminiCompletion(entry, apiKey) {
+        const candidate = entry?.candidates?.[0];
+        const feedback = entry?.promptFeedback;
+        const rawReason = candidate?.finishReason || feedback?.blockReason;
+        let finishReason = rawReason;
+        if (rawReason === 'STOP') finishReason = 'stop';
+        else if (rawReason === 'MAX_TOKENS') finishReason = 'length';
+        else if (GEMINI_FILTER_REASONS.has(rawReason)) finishReason = 'content_filter';
+        else if (rawReason === 'FINISH_REASON_UNSPECIFIED' || rawReason === 'BLOCK_REASON_UNSPECIFIED') finishReason = undefined;
+
+        let content = '';
+        let reasoningChars = 0;
+        for (const part of candidate?.content?.parts || []) {
+            if (typeof part.text !== 'string') continue;
+            if (part.thought) reasoningChars += part.text.length;
+            else content += part.text;
+        }
+
+        const apiDetails = { requestId: diagnosticText(entry?.responseId, apiKey) };
+        if (finishReason) {
+            apiDetails.finishReason = diagnosticText(rawReason, apiKey);
+            apiDetails.finishMessage = diagnosticText(candidate?.finishMessage ?? feedback?.blockReasonMessage, apiKey);
+        }
+        const metadata = entry?.usageMetadata;
+        const usage = metadata && {
+            prompt_tokens: metadata.promptTokenCount,
+            completion_tokens: metadata.candidatesTokenCount,
+            total_tokens: metadata.totalTokenCount,
+            prompt_cache_hit_tokens: metadata.cachedContentTokenCount,
+            completion_tokens_details: { reasoning_tokens: metadata.thoughtsTokenCount },
+        };
+        return { content, reasoningChars, finishReason, usage, apiDetails };
+    }
+
+    function readChatCompletion(entry, { model, apiKey, response } = {}) {
+        if (isGeminiModel(model)) {
+            const result = readGeminiCompletion(entry, apiKey);
+            result.apiDetails.httpStatus = response?.status;
+            result.apiDetails.requestId = diagnosticText(response?.headers?.get('x-goog-request-id') ||
+                response?.headers?.get('x-request-id'), apiKey) || result.apiDetails.requestId;
+            return result;
+        }
+        const choice = entry?.choices?.[0];
+        const reasoning = choice?.message?.reasoning_content;
+        return { content: choice?.message?.content, finishReason: choice?.finish_reason, usage: entry?.usage,
+            reasoningChars: typeof reasoning === 'string' ? reasoning.length : 0 };
     }
 
     // The timeout measures silence, not total generation time. SSE heartbeats
@@ -164,7 +237,8 @@
         let reasoningChars = 0;
         let finishReason = null;
         let usage = null;
-        const { apiKey } = options;
+        const { apiKey, model } = options;
+        const gemini = isGeminiModel(model);
         const apiDetails = {
             httpStatus: response.status,
             requestId: diagnosticText(response.headers?.get('x-request-id') || response.headers?.get('x-goog-request-id'), apiKey),
@@ -187,8 +261,21 @@
             catch (_) { throw Object.assign(new Error('流式响应格式损坏，本次回复未完整接收。'), { code: 'STREAM_FORMAT' }); }
             const entry = Array.isArray(parsed) ? parsed[0] : parsed;
             if (entry?.error || type === 'error' || entry?.type === 'error') {
-                const payload = entry?.error ? entry : { request_id: entry?.request_id, error: entry };
+                const payload = entry?.error ? entry : { request_id: entry?.request_id || entry?.responseId, error: entry };
                 throw createResponseError(payload, { response, apiKey, code: 'STREAM_PROVIDER_ERROR', fallback: '模型接口中断了流式回复。' });
+            }
+            if (gemini) {
+                const chunk = readGeminiCompletion(entry, apiKey);
+                fullContent += chunk.content;
+                reasoningChars += chunk.reasoningChars;
+                if (chunk.usage) usage = chunk.usage;
+                if (!apiDetails.requestId) apiDetails.requestId = chunk.apiDetails.requestId;
+                if (chunk.finishReason) {
+                    finishReason = chunk.finishReason;
+                    apiDetails.finishReason = chunk.apiDetails.finishReason;
+                    apiDetails.finishMessage = chunk.apiDetails.finishMessage;
+                }
+                return;
             }
             if (!apiDetails.requestId) apiDetails.requestId = diagnosticText(entry?.request_id || entry?.id, apiKey);
             const choice = entry?.choices?.[0];
@@ -268,8 +355,11 @@
     // prompts, character text, or the model's chain of thought here.
     function completionInfo(result = {}, options = {}) {
         const count = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+        // Gemini can append a policy reason to the OpenAI-compatible finish code.
+        const finishReason = typeof result.finishReason === 'string' && /^content_filter\s*:/.test(result.finishReason)
+            ? 'content_filter' : result.finishReason;
         return {
-            finishReason: ['stop','length','content_filter','tool_calls','insufficient_system_resource','aborted'].includes(result.finishReason) ? result.finishReason : null,
+            finishReason: ['stop','length','content_filter','tool_calls','insufficient_system_resource','aborted'].includes(finishReason) ? finishReason : null,
             format: options.structured ? 'json' : 'text',
             thinking: options.thinkingMode === 'enabled' ? 'enabled' : 'disabled',
             outputLimit: count(options.maxTokens),
@@ -285,7 +375,7 @@
         const info = completionInfo(result, options);
         let code, message;
         if (info.finishReason !== 'stop' && info.finishReason !== 'length') {
-            code = 'RESPONSE_INTERRUPTED';
+            code = info.finishReason === 'content_filter' ? 'CONTENT_FILTERED' : 'RESPONSE_INTERRUPTED';
             const messages = {
                 insufficient_system_resource: '模型服务资源不足，生成中断。',
                 content_filter: '模型服务因内容过滤而中止生成。',
@@ -376,6 +466,6 @@
         };
     }
 
-    return { GEMINI_PROVIDER, GEMINI_QUOTA_MESSAGE, isGeminiModel, prepareChatRequest, setThinkingOptions,
-        createRequestScope, createResponseError, readResponseText, readCompletionStream, completionInfo, completionError, createUsageTracker, createTaskMetrics, createAuxiliaryCache };
+    return { GEMINI_PROVIDER, GEMINI_QUOTA_MESSAGE, isGeminiModel, prepareChatRequest, createChatTransport, setThinkingOptions,
+        createRequestScope, createResponseError, readResponseText, readChatCompletion, readCompletionStream, completionInfo, completionError, createUsageTracker, createTaskMetrics, createAuxiliaryCache };
 });

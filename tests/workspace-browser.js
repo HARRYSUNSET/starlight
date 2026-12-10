@@ -9,6 +9,7 @@ module.exports = async function checkWorkspaceInBrowser(geminiModel) {
     const read=()=>window.__qaReadState();
     const story=state=>state.agents.find(item=>item.id==='ui-story');
     const savedFetch=window.fetch,savedPrompt=window.prompt,savedConfirm=window.confirm,savedCapacitor=window.Capacitor;
+    const { readRequest, respond } = window.__qaChatFixture;
     const requests=[];
     let promptAnswers=[];
     window.prompt=()=>promptAnswers.shift()??null;window.confirm=()=>true;
@@ -49,10 +50,11 @@ module.exports = async function checkWorkspaceInBrowser(geminiModel) {
         window.fetch=async(url,options)=>{
             const hostname = geminiModel ? 'generativelanguage.googleapis.com' : 'api.deepseek.com';
             if(new URL(url,location.href).hostname!==hostname)return savedFetch(url,options);
-            const request=JSON.parse(options.body);requests.push(request);
-            if(!request.stream)return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({summary:'松弛对白',factors:[{name:'接话',description:'先回应对方',instruction:'按当前交流目的接话',principle:'对白有来有往',scenes:['日常']}],examples:[{scene:'日常',context:'虚构的独立练习',text:'“吃什么？”“楼下那家？我还想点昨天的面。”',approved:true}],avoidances:['无依据的意象'],naturalnessChecks:['有实际回应']} )},finish_reason:'stop'}],usage:{prompt_tokens:120,completion_tokens:30}}),{headers:{'Content-Type':'application/json'}});
+            const request=readRequest(url,options);requests.push(request);
+            const usage={prompt_tokens:120,completion_tokens:30};
+            if(!request.stream)return respond(request,JSON.stringify({summary:'松弛对白',factors:[{name:'接话',description:'先回应对方',instruction:'按当前交流目的接话',principle:'对白有来有往',scenes:['日常']}],examples:[{scene:'日常',context:'虚构的独立练习',text:'“吃什么？”“楼下那家？我还想点昨天的面。”',approved:true}],avoidances:['无依据的意象'],naturalnessChecks:['有实际回应']}),'stop',usage);
             const text='本地测试候选：她把书合上。“今天先到这里，走吧。”';
-            return new Response('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\ndata: '+JSON.stringify({choices:[{delta:{},finish_reason:'stop'}],usage:{prompt_tokens:120,completion_tokens:30}})+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+            return respond(request,text,'stop',usage);
         };
         await click('#btnStyleLab');
         if (!document.querySelector('#styleProfileList .style-profile-item.active')) await click('#btnAddStyleProfile');

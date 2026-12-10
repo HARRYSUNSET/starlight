@@ -165,6 +165,7 @@ async function main() {
             worldBook:{initialEntries:[{id:'private-key',knowledgeScope:'private',characterIds:['a'],fields:[{label:'钥匙',value:'只由值夜人保管'}]}],progressEntries:[]}
         });
         const fixtureScript=await send('Page.addScriptToEvaluateOnNewDocument', { source:`if(location.origin===${JSON.stringify(origin)})localStorage.setItem('deepseek_chat_platform_v2',${JSON.stringify(JSON.stringify(fixture))});` });
+        await send('Page.addScriptToEvaluateOnNewDocument', { source:`(${require('../tests/chat-browser-fixture.js').toString()})()` });
         await send('Page.navigate', { url:origin + '/index.html' });
         for (let i = 0; i < 60; i++) {
             if (await evaluate('Boolean(document.querySelector("#homeStoryList .v2-work-card") && window.StarlightBack)')) break;

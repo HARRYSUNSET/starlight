@@ -13,15 +13,21 @@ test('Gemini 合并系统提示并保留场景记录的顺序，DeepSeek 使用�
         { role: 'user', content: '继续' },
     ];
     for (const model of API.GEMINI_PROVIDER.models) {
-        const body = API.prepareChatRequest({ model, messages, temperature: 0.72, stream: true });
-        assert.equal(body.temperature, undefined);
-        assert.deepEqual(body.stream_options, { include_usage: true });
-        assert.deepEqual(body.messages, [
-            { role: 'system', content: '角色设定\n\n世界书与长期记忆\n\n本轮校准' },
-            messages[2],
-            { role: 'user', content: messages[3].content },
-            messages[4],
-            messages[6],
+        const request = API.prepareChatRequest({ model, messages, temperature: 0.72, stream: true, max_tokens: 4000 });
+        const transport = API.createChatTransport(API.GEMINI_PROVIDER.apiUrl, request, 'fixture-key');
+        const body = JSON.parse(transport.body);
+        assert.equal(transport.url, `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`);
+        assert.equal(transport.headers['x-goog-api-key'], 'fixture-key');
+        assert.equal(transport.headers.Authorization, undefined);
+        assert.equal(body.safetySettings, undefined);
+        assert.equal(body.generationConfig.temperature, undefined);
+        assert.equal(body.generationConfig.maxOutputTokens, 4000);
+        assert.deepEqual(body.systemInstruction, { parts: [{ text: '角色设定\n\n世界书与长期记忆\n\n本轮校准' }] });
+        assert.deepEqual(body.contents, [
+            { role: 'user', parts: [{ text: messages[2].content }] },
+            { role: 'user', parts: [{ text: messages[3].content }] },
+            { role: 'model', parts: [{ text: messages[4].content }] },
+            { role: 'user', parts: [{ text: messages[6].content }] },
         ]);
     }
     const deepSeek = API.prepareChatRequest({ model: 'deepseek-flash', messages, temperature: 0.72 });
@@ -37,12 +43,15 @@ test('Gemini 保留旧历史里的最后一条模型回复，并以新用户轮�
         { role: 'user', content: '你去哪里？' },
         { role: 'assistant', content: '我去白塔。' },
     ];
-    const body = API.prepareChatRequest({ model: 'gemini-3.8-flash', messages, stream: false,
-        response_format: { type: 'json_object' } });
-    assert.deepEqual(body.messages.slice(0, -1), messages);
-    assert.equal(body.messages.at(-1).role, 'user');
-    assert.deepEqual(body.response_format, { type: 'json_object' });
-    assert.equal(body.stream_options, undefined);
+    const request = API.prepareChatRequest({ model: 'gemini-3.8-flash', messages, stream: false,
+        reasoning_effort: 'high', response_format: { type: 'json_object' } });
+    const transport = API.createChatTransport(API.GEMINI_PROVIDER.apiUrl, request, 'fixture-key');
+    const body = JSON.parse(transport.body);
+    assert.match(transport.url, /:generateContent$/);
+    assert.equal(body.contents[1].parts[0].text, messages[2].content);
+    assert.equal(body.contents.at(-1).role, 'user');
+    assert.equal(body.generationConfig.responseMimeType, 'application/json');
+    assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, 'HIGH');
 });
 
 test('任务分类记录失败与取消、不虚构缺失用量，统计不包含原文',()=>{
@@ -71,6 +80,50 @@ function responseFrom(chunks, keepOpen = false, onCancel = () => {}) {
         cancel: onCancel,
     }));
 }
+
+test('Gemini 原生 SSE 逐块显示正文，接收无 DONE 的结束事件，并保留用量和响应 ID', async () => {
+    let controller;
+    const response = new Response(new ReadableStream({ start(c) { controller = c; } }));
+    let reportChunk;
+    const displayed = new Promise(resolve => { reportChunk = resolve; });
+    const read = API.readCompletionStream(response, { model: 'gemini-3.5-flash-lite', onChunk: reportChunk });
+    controller.enqueue(encode(event({ responseId: 'native-gemini-test', candidates: [{ content: {
+        parts: [{ text: '私有思考', thought: true }, { text: '她打开了门。' }],
+    } }] })));
+    assert.equal(await displayed, '她打开了门。');
+    controller.enqueue(encode(event({ candidates: [{ content: { parts: [{ text: '钟声响了。' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 21, candidatesTokenCount: 9, cachedContentTokenCount: 4, thoughtsTokenCount: 5 } })));
+    controller.close();
+    const result = await read;
+    assert.equal(result.content, '她打开了门。钟声响了。');
+    assert.equal(result.finishReason, 'stop');
+    assert.equal(result.apiDetails.finishReason, 'STOP');
+    assert.equal(result.apiDetails.requestId, 'native-gemini-test');
+    assert.equal(result.usage.prompt_cache_hit_tokens, 4);
+    assert.equal(API.completionInfo(result).outputTokens, 9);
+    assert.equal(API.completionInfo(result).reasoningTokens, 5);
+});
+
+test('Gemini 原生内容拦截区分输入被拒和生成中止，并保留已收到的正文与原始原因', async () => {
+    const model = 'gemini-3.8-flash';
+    const blocked = API.readChatCompletion({ responseId: 'native-blocked', promptFeedback: {
+        blockReason: 'SAFETY', blockReasonMessage: '输入被拦截',
+    } }, { model });
+    const promptError = API.completionError(blocked);
+    assert.equal(promptError.code, 'CONTENT_FILTERED');
+    assert.equal(promptError.apiDetails.finishReason, 'SAFETY');
+    assert.equal(promptError.apiDetails.finishMessage, '输入被拦截');
+    assert.equal(promptError.partialContent, '');
+
+    const partial = event({ candidates: [{ content: { parts: [{ text: '已收到的正文' }] } }] });
+    const tail = event({ responseId: 'native-filtered', candidates: [{ finishReason: 'PROHIBITED_CONTENT' }] });
+    const result = await API.readCompletionStream(responseFrom([encode(partial), encode(tail)]), { model });
+    const generationError = API.completionError(result);
+    assert.equal(generationError.code, 'CONTENT_FILTERED');
+    assert.equal(generationError.apiDetails.finishReason, 'PROHIBITED_CONTENT');
+    assert.equal(generationError.apiDetails.requestId, 'native-filtered');
+    assert.equal(generationError.partialContent, '已收到的正文');
+});
 
 test('SSE 在任意 UTF-8 字节/CRLF 边界拆包仍完整保留中文、emoji 与用量', async () => {
     const usage = { prompt_tokens: 123, completion_tokens: 7, prompt_cache_hit_tokens: 100 };
@@ -241,6 +294,19 @@ test('正常正文、结构化截断与服务端中断分别保留原有处理�
     assert.match(interrupted.message,/资源不足/);
     assert.equal(interrupted.apiDetails.finishReason,'insufficient_system_resource');
     assert.match(API.completionError({content:'未完',finishReason:'content_filter'}).message,/内容过滤/);
+});
+
+test('Gemini 带详细原因的内容过滤仍显示为内容过滤，并保留原始结束原因', async () => {
+    const finishReason = 'content_filter: PROHIBITED_CONTENT';
+    const tail = event({ id:'gemini-filter-fixture', choices:[{finish_reason:finishReason}] });
+    const result = await API.readCompletionStream(responseFrom([encode(delta('已收到的正文') + tail + 'data: [DONE]\n\n')]));
+    const error = API.completionError(result);
+    assert.equal(error.code, 'CONTENT_FILTERED');
+    assert.match(error.message, /内容过滤/);
+    assert.equal(error.responseInfo.finishReason, 'content_filter');
+    assert.equal(error.apiDetails.finishReason, finishReason);
+    assert.equal(error.apiDetails.requestId, 'gemini-filter-fixture');
+    assert.equal(error.partialContent, '已收到的正文');
 });
 
 test('断流保留正文片段和非正文统计，绝不把思考片段充作恢复正文',async()=>{

@@ -44,9 +44,7 @@ module.exports = async function worldBookFlowBrowser(geminiModel) {
     const sceneFact = '天亮时，城南的木桥已经修好。';
     const dialogueFact = '我已经搬回灯塔了。';
     let responseText = storyFact;
-    const finish = value => new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(value)},finish_reason:'stop'}]}));
-    const stream = value => new Response('data: ' + JSON.stringify({choices:[{delta:{content:value}}]}) +
-        '\n\ndata: ' + JSON.stringify({choices:[{delta:{},finish_reason:'stop'}]}) + '\n\ndata: [DONE]\n\n');
+    const { readRequest, respond } = window.__qaChatFixture;
     const originalFetch = window.fetch, originalConfirm = window.confirm, requests = [];
     const extractions = [];
     let badProgress = false;
@@ -54,9 +52,10 @@ module.exports = async function worldBookFlowBrowser(geminiModel) {
     window.fetch = async (url, options) => {
         const hostname = new URL(url,location.href).hostname;
         if (hostname !== 'api.deepseek.com' && (!geminiModel || hostname !== 'generativelanguage.googleapis.com')) return originalFetch(url,options);
-        const body = JSON.parse(options.body);
+        const body = readRequest(url, options);
         requests.push(body);
-        if (body.stream) return stream(body.response_format ? JSON.stringify({expression:'点点头',speech:dialogueFact}) : responseText);
+        if (body.stream) return respond(body, body.response_format ? JSON.stringify({expression:'点点头',speech:dialogueFact}) : responseText);
+        const finish = value => respond(body, JSON.stringify(value));
         const system = body.messages[0].content;
         if (system.includes('房间关系证据核对器')) return finish({judgements:[]});
         const payload = JSON.parse(body.messages.at(-1).content);
@@ -66,7 +65,7 @@ module.exports = async function worldBookFlowBrowser(geminiModel) {
         const event = [storyFact,rewriteFact,sceneFact,dialogueFact].find(value => payload.source.includes(value));
         if (!event) throw new Error('提取范围错误 ' + payload.source.slice(0,80));
         if (event === storyFact && body.response_format) {
-            return new Response(JSON.stringify({choices:[{message:{content:'   '},finish_reason:'stop'}]}));
+            return respond(body, '   ');
         }
         const proposed = entry('具体变化',event,badProgress ? '原文里没有的句子' : event);
         if (event === dialogueFact) proposed.characterChanges = [{memberId:payload.participants[0].id,section:'state'}];
