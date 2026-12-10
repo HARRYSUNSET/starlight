@@ -696,6 +696,8 @@ async function main() {
         }
         assert.equal(await evaluate('document.querySelector("#messagesContainer [data-message-index]:last-child").dataset.messageIndex'),'239','Truncated response was saved as completed');
         assert.equal(await evaluate('Boolean(document.querySelector("#streamingMessage"))'),false,'Truncated response left unfinished streaming state');
+        assert.match(await evaluate('document.querySelector("#storyGenerationError[open] pre").textContent'), /STREAM_INCOMPLETE/);
+        await click('[data-error-close]');
         await evaluate(`window.__qaTruncate=false;document.querySelector('#messageInput').value='网络恢复后的下一次输入。';document.querySelector('#btnSend').click();`);
         for(let i=0;i<80;i++) {
             if(await evaluate('window.__qaCalls===5 && !document.querySelector("#btnSend").classList.contains("stop-mode")'))break;

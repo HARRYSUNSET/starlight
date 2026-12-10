@@ -71,14 +71,14 @@
         return true;
     }
 
-    function copyTextFallback(text, doc) {
+    function copyTextFallback(text, doc, container = doc.body) {
         const field = doc.createElement('textarea');
         field.value = String(text ?? '');
         field.readOnly = true; // Selecting a copy buffer must not summon a mobile keyboard.
         field.tabIndex = -1;
         field.setAttribute('aria-hidden','true');
         field.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;';
-        doc.body.appendChild(field);
+        container.appendChild(field);
         try {
             field.select();
             if (!doc.execCommand('copy')) throw new Error('Copy unavailable');

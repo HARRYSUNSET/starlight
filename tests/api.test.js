@@ -111,6 +111,45 @@ test('缺失结束标记的 EOF、坏包及接口错误不能当作完整回复'
     }
 });
 
+test('HTTP 错误和流内错误保留模型端详细字段，对密钥脱敏', async () => {
+    const apiKey = 'fictional-key';
+    const upstream = { code: 503, status: 'UNAVAILABLE', message: `模型端繁忙 ${apiKey}`, request_id: 'fixture-request' };
+    const httpError = API.createResponseError([{error:upstream}], { response:new Response('', {status:503}), apiKey });
+    assert.equal(httpError.apiDetails.httpStatus, 503);
+    assert.equal(httpError.apiDetails.providerStatus, 'UNAVAILABLE');
+    assert.equal(httpError.apiDetails.requestId, 'fixture-request');
+    assert.ok(!JSON.stringify(httpError.apiDetails).includes(apiKey));
+    const stream = responseFrom([encode(delta('已收正文') + 'event: error\n' + event(upstream))]);
+    await assert.rejects(API.readCompletionStream(stream, { apiKey }), error => {
+        assert.equal(error.code, 'STREAM_PROVIDER_ERROR');
+        assert.equal(error.partialContent, '已收正文');
+        assert.equal(error.apiDetails.providerCode, '503');
+        assert.equal(error.apiDetails.requestId, 'fixture-request');
+        assert.match(error.message, /\[已隐藏密钥\]/);
+        return true;
+    });
+});
+
+test('读流失败时保留片段，收到正常结束标记后仍可采用完整正文', async () => {
+    function droppedStream(tail) {
+        let delivered = false;
+        return new Response(new ReadableStream({ pull(controller) {
+            if (delivered) return controller.error(new TypeError('Connection reset'));
+            delivered = true;
+            controller.enqueue(encode(delta('正文') + tail));
+        }}));
+    }
+    await assert.rejects(API.readCompletionStream(droppedStream('')), error => {
+        assert.equal(error.code, 'STREAM_READ_FAILED');
+        assert.equal(error.partialContent, '正文');
+        assert.equal(error.apiDetails.transportMessage, 'Connection reset');
+        return true;
+    });
+    const result = await API.readCompletionStream(droppedStream(event({ choices:[{ finish_reason:'stop' }] })));
+    assert.equal(result.content, '正文');
+    assert.equal(result.finishReason, 'stop');
+});
+
 test('请求超时释放等待中的流；用户取消保持 AbortError，资源可清理', async () => {
     const scope = API.createRequestScope({ timeoutMs: 10 });
     await assert.rejects(API.readCompletionStream(responseFrom([], true), { signal: scope.signal }), error => {
@@ -199,6 +238,9 @@ test('正常正文、结构化截断与服务端中断分别保留原有处理�
     assert.equal(truncated.code,'JSON_TRUNCATED');assert.equal(truncated.partialContent,'{"speech":"未完');
     const interrupted=API.completionError({content:'未完',finishReason:'insufficient_system_resource'});
     assert.equal(interrupted.code,'RESPONSE_INTERRUPTED');assert.equal(interrupted.partialContent,'未完');
+    assert.match(interrupted.message,/资源不足/);
+    assert.equal(interrupted.apiDetails.finishReason,'insufficient_system_resource');
+    assert.match(API.completionError({content:'未完',finishReason:'content_filter'}).message,/内容过滤/);
 });
 
 test('断流保留正文片段和非正文统计，绝不把思考片段充作恢复正文',async()=>{

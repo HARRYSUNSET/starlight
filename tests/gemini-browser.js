@@ -24,6 +24,7 @@ module.exports = async function checkGeminiInBrowser() {
     const geminiKey = 'gemini-fixture-only';
     const click = selector => document.querySelector(selector).click();
     const requests = [];
+    let interruptRewrite = false;
     const inspirationDraft = '这一章从白塔的来信写起。' + '先接着图书馆的约定推进，让人物主动核对已经发生的事。'.repeat(45);
     function checkSystemPrompt(body, expected) {
         const systems = body.messages.filter(message => message.role === 'system');
@@ -36,6 +37,13 @@ module.exports = async function checkGeminiInBrowser() {
         if (!String(url).includes('generativelanguage.googleapis.com')) return originalFetch(url, options);
         const body = JSON.parse(options.body);
         requests.push({ url, key: options.headers.Authorization, body });
+        if (interruptRewrite) {
+            const partial = { choices: [{ delta: { content: '中断前收到的重写片段。' } }] };
+            const failure = { error: { code: 503, status: 'UNAVAILABLE', message: `模型暂时不可用 ${geminiKey}` } };
+            return new Response(`data: ${JSON.stringify(partial)}\n\ndata: ${JSON.stringify(failure)}\n\n`, {
+                headers: { 'x-request-id': 'gemini-test-request' },
+            });
+        }
         if (body.stream) {
             const content = body.response_format
                 ? JSON.stringify({ speech: '我去检查钟摆。', expression: '' })
@@ -90,6 +98,37 @@ module.exports = async function checkGeminiInBrowser() {
             key === `Bearer ${geminiKey}` && body.model === 'gemini-3.8-flash' &&
             body.reasoning_effort === 'low' && !body.thinking && body.temperature === undefined), 'Incorrect Gemini model, credential, or request parameters');
         click('#btnCloseInspiration');
+        interruptRewrite = true;
+        click('#btnRegenerate');
+        await waitFor(() => byId('storyGenerationError')?.open);
+        const report = byId('storyGenerationError').querySelector('pre').textContent;
+        assert(['503', 'UNAVAILABLE', 'gemini-test-request', '模型暂时不可用'].every(text => report.includes(text)),
+            'Rewriting error did not display the provider diagnostics');
+        assert(!report.includes(geminiKey), 'Provider diagnostics exposed the API key');
+        assert(byId('messagesContainer').textContent.includes('Gemini 浏览器测试回复'), 'Failed regeneration replaced the previous story');
+        const previousWrite = navigator.clipboard.writeText;
+        const previousCommand = document.execCommand;
+        let copiedReport;
+        try {
+            navigator.clipboard.writeText = async () => { throw new Error('Clipboard API denied'); };
+            document.execCommand = command => {
+                const field = byId('storyGenerationError').querySelector('textarea');
+                if (command !== 'copy' || !field || field.selectionEnd !== field.value.length) return false;
+                copiedReport = field.value;
+                return true;
+            };
+            click('[data-error-copy]');
+            await waitFor(() => Boolean(copiedReport));
+            assert(copiedReport.includes(report) && !copiedReport.includes(geminiKey), 'Copy fallback did not preserve redacted diagnostics');
+        } finally {
+            navigator.clipboard.writeText = previousWrite;
+            document.execCommand = previousCommand;
+        }
+        click('[data-error-open-draft]');
+        assert(byId('incompleteStoryOverlay').querySelector('pre').textContent === '中断前收到的重写片段。',
+            'Rewriting did not preserve the received text as an incomplete draft');
+        click('[data-draft-close]');
+        interruptRewrite = false;
         click('#btnHamburger');
         click('#homeStoryList [data-work-id="gemini-long-story"]');
         set('thinkingModeSelect', 'enabled');

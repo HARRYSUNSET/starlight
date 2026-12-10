@@ -73,15 +73,37 @@
                 },()=>current.cancelled);
                 content=result.content||result.metadata?.partialContent||content;
                 if(current.cancelled||result.metadata?.aborted||result.metadata?.finishReason!=='stop'){
-                    const error=new Error(result.metadata?.aborted?'生成已停止；已收到的正文保留为未完成稿':'本章未正常完成；已收到的正文保留为未完成稿');error.partialContent=content;throw error;
+                    const cancelled = current.cancelled || result.metadata?.aborted;
+                    const lengthLimit = result.metadata?.finishReason === 'length';
+                    const error = new Error(cancelled ? '已停止生成。' : lengthLimit ? '本章达到模型输出上限。' : '本章生成未完成。');
+                    if (cancelled) error.name = 'AbortError';
+                    error.partialContent = content;
+                    error.apiDetails = result.metadata?.apiDetails;
+                    error.model = result.metadata?.model;
+                    throw error;
                 }
                 const latest=o.work();if(!latest||latest.id!==owner)throw new Error('当前剧情已切换，本次生成未写入其他作品');
                 await o.commit(A.result(latest,task,content));
                 o.notify('第 '+task.number+' 章已保存，确认后才会写下一章','success');
             }catch(error){
-                const latest=o.work();if(latest?.id===owner){const state=A.ensure(latest);state.mode='paused';state.lastError=error.message;
-                    const partial=error.partialContent||content;if(partial)latest.incompleteDraft={text:partial,createdAt:Date.now(),reason:error.message,autoTask:task};o.save();}
-                o.notify(error.message||'自动构筑已暂停','info');
+                const latest = o.work();
+                const partial = error.partialContent || content;
+                let hasDraft = false;
+                if (latest?.id === owner) {
+                    const state = A.ensure(latest);
+                    state.mode = 'paused';
+                    state.lastError = error.message;
+                    if (partial) {
+                        latest.incompleteDraft = {text:partial,createdAt:Date.now(),reason:error.message,autoTask:task};
+                        hasDraft = true;
+                    }
+                    o.save();
+                }
+                if (current.cancelled || error.name === 'AbortError') {
+                    o.notify(hasDraft ? '已停止生成，片段保存在「未完成稿」。' : '已停止生成。', 'info');
+                } else {
+                    o.onFailure(error, hasDraft);
+                }
             }finally{active=null;o.setBusy(false);o.finish();lastRendered='';render();}
         }
         function back(){

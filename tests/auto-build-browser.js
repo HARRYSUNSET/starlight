@@ -54,8 +54,14 @@ module.exports=async function autoBuildBrowser(geminiModel){
         assert(work(await read()).conversations.at(-1).content===complete,'停止重生成保持原章');
         mode='resource';await click('#btnAutoBuild');await wait(async()=>work(await read()).autoBuild?.mode==='paused'&&requests.length===4);
         assert(work(await read()).conversations.length===count+4&&work(await read()).autoBuild.nextNumber===202,'服务端资源中断不入正式历史也不跳章');
+        assert(node('#storyGenerationError').open && node('#storyGenerationError pre').textContent.includes('insufficient_system_resource'),'自动构筑弹窗保留模型结束原因');
+        await click('[data-error-close]');
         mode='network';await click('#btnAutoBuild');await wait(async()=>work(await read()).incompleteDraft?.text==='断网前的正文片段。');
         assert(work(await read()).conversations.length===count+4,'断网片段不污染正文');
+        assert(node('#storyGenerationError pre').textContent.includes('STREAM_INCOMPLETE'),'缺少结束标记时显示连接中断');
+        await click('[data-error-open-draft]');
+        assert(node('#incompleteStoryOverlay pre').textContent==='断网前的正文片段。','从弹窗可直接查看未完成稿');
+        await click('[data-draft-close]');
         mode='hold';await click('#btnAutoBuild');await wait(()=>!!document.querySelector('#autoBuildStop'));
         await click('#autoBuildStop');await wait(async()=>work(await read()).autoBuild?.mode==='paused');
         assert(work(await read()).autoBuild.nextNumber===202,'主动停止自动章不跳号');

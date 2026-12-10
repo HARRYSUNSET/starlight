@@ -950,6 +950,10 @@
             justify-content: flex-end;
             margin-top: 18px;
         }
+        #storyGenerationError { margin:auto; max-height:min(85dvh, 680px); overflow:auto; }
+        #storyGenerationError::backdrop { background:rgba(0, 0, 0, 0.55); }
+        #storyGenerationError .modal-actions { flex-wrap:wrap; }
+        #storyGenerationError pre { margin:12px 0 0; max-height:45dvh; user-select:text; }
         .modal-actions button {
             padding: 10px 20px;
             border-radius: 20px;
@@ -2207,7 +2211,7 @@
                 <div class="library-page-heading"><h2>我的</h2><p>管理全局 API、模型、外观与存储设置。</p></div>
                 <div id="mySettingsMount"></div>
                 <div class="my-section-title">应用信息</div>
-                <div class="my-version-card"><strong>星陽之语 3.7.1</strong><br>修复 Gemini 剧情上下文兼容</div>
+                <div class="my-version-card"><strong>星陽之语 3.7.2</strong><br>剧情中断详情与未完成稿入口</div>
             </section>
         </main>
         <nav class="bottom-nav" aria-label="主导航">
@@ -3545,9 +3549,10 @@
                     const owner=getCurrentAgent();if(appData.activeMode!=='story'||!owner?.incompleteDraft)return;
                     let overlay=document.getElementById('incompleteStoryOverlay');
                     if(!overlay){overlay=document.createElement('div');overlay.id='incompleteStoryOverlay';overlay.className='modal-overlay workspace-overlay';document.body.appendChild(overlay);}
-                    overlay.innerHTML='<div class="workspace-page"><div class="full-page-header"><h3>未完成正文</h3><button type="button" class="btn" data-draft-close>关闭</button></div><p class="hint">模型达到输出上限，本稿未进入正式消息与记忆。可复制保留，或调整篇幅后重新生成整篇。</p><div class="workspace-inline"><button type="button" class="btn" data-draft-copy>复制正文</button><button type="button" class="btn" data-draft-delete>删除草稿</button></div><pre class="writing-skill-preview"></pre></div>';
+                    overlay.innerHTML='<div class="workspace-page"><div class="full-page-header"><h3>未完成正文</h3><button type="button" class="btn" data-draft-close>关闭</button></div><p class="hint"></p><div class="workspace-inline"><button type="button" class="btn" data-draft-copy>复制正文</button><button type="button" class="btn" data-draft-delete>删除草稿</button></div><pre class="writing-skill-preview"></pre></div>';
                     overlay.querySelector('pre').textContent=owner.incompleteDraft.text;
-                    overlay.querySelector('.hint').textContent=(owner.incompleteDraft.reason||'本次正文未正常完成')+'。本稿独立保存，未进入正式剧情与记忆。';
+                    const reason = owner.incompleteDraft.reason || '本次正文未正常完成。';
+                    overlay.querySelector('.hint').textContent=reason.replace(/[。\s]*$/, '。')+'本稿独立保存，未进入正式剧情与记忆。';
                     overlay.querySelector('[data-draft-close]').onclick=()=>Motion.setVisible(overlay,false);
                     overlay.querySelector('[data-draft-copy]').onclick=async()=>{try{try{await navigator.clipboard.writeText(owner.incompleteDraft.text);}catch(error){UI.copyTextFallback(owner.incompleteDraft.text,document);}showToast('已复制未完成正文','success');}catch(error){showToast('复制失败，可手动选择正文','error');}};
                     overlay.querySelector('[data-draft-delete]').onclick=()=>{if(!confirm('删除这份未完成正文？'))return;owner.incompleteDraft=null;saveData();updateToolbarButtons();Motion.setVisible(overlay,false);};
@@ -4377,7 +4382,7 @@
                     work:()=>appData.activeMode==='story'?getCurrentAgent():null,
                     busy:()=>isGenerating||styleLabBusy||maintenanceBusy||refinementBusy||inspirationUI?.busy,
                     canStart:()=>{if(storageReadFailed)return false;if(!appData.apiKey){showToast('请先在“我的”中设置 API Key','error');return false;}return true;},
-                    save:saveData,notify:showToast,confirm:text=>window.confirm(text),stop:stopGeneration,
+                    save:saveData,notify:showToast,onFailure:showStoryGenerationError,confirm:text=>window.confirm(text),stop:stopGeneration,
                     setBusy:value=>{isGenerating=value;updateSendButton();updateToolbarButtons();},
                     commit:commitWorkspaceWork,
                     finish:()=>{removeStreamingMessage();renderMessages({preserveScroll:true});updateToolbarButtons();},
@@ -5130,6 +5135,57 @@
                     toast.style.transition = 'opacity 0.4s ease';
                     setTimeout(() => toast.remove(), 400);
                 }, 2200);
+            }
+
+            function showStoryGenerationError(error, hasDraft = false) {
+                let dialog = document.getElementById('storyGenerationError');
+                if (!dialog) {
+                    dialog = document.createElement('dialog');
+                    dialog.id = 'storyGenerationError';
+                    dialog.className = 'modal';
+                    dialog.setAttribute('aria-labelledby', 'storyGenerationErrorTitle');
+                    dialog.innerHTML = `<h3 id="storyGenerationErrorTitle">剧情生成未完成</h3><p data-error-summary></p>
+                        <p data-error-draft>已收到的正文片段保存在「未完成稿」。</p><pre class="writing-skill-preview"></pre>
+                        <div class="modal-actions"><button type="button" class="btn-cancel" data-error-close>关闭</button>
+                        <button type="button" class="btn-cancel" data-error-copy>复制报错</button>
+                        <button type="button" class="btn-confirm" data-error-open-draft>查看未完成稿</button></div>`;
+                    document.body.appendChild(dialog);
+                    dialog.querySelector('[data-error-close]').onclick = () => dialog.close();
+                    dialog.querySelector('[data-error-open-draft]').onclick = () => {
+                        dialog.close();
+                        document.getElementById('btnIncompleteStory')?.click();
+                    };
+                }
+                const details = error.apiDetails || {};
+                const summary = error.message === details.providerMessage ? '模型接口返回了错误。' : error.message || '本次生成未完成。';
+                const rows = [
+                    ['模型', error.model || getActiveModel('story')],
+                    ['HTTP 状态', details.httpStatus],
+                    ['错误码', details.providerCode || error.code],
+                    ['模型端状态', details.providerStatus],
+                    ['错误类型', details.providerType],
+                    ['结束原因', details.finishReason],
+                    ['结束说明', details.finishMessage],
+                    ['请求 ID', details.requestId],
+                    ['模型端原文', details.providerMessage],
+                    ['连接错误', details.transportMessage],
+                ];
+                const report = rows.filter(([, value]) => value !== undefined && value !== '').map(([label, value]) => `${label}：${value}`).join('\n');
+                dialog.querySelector('[data-error-summary]').textContent = summary;
+                dialog.querySelector('[data-error-draft]').hidden = !hasDraft;
+                dialog.querySelector('[data-error-open-draft]').hidden = !hasDraft;
+                dialog.querySelector('pre').textContent = report;
+                const copy = dialog.querySelector('[data-error-copy]');
+                copy.textContent = '复制报错';
+                copy.onclick = async () => {
+                    const text = `${summary}\n${report}`;
+                    try {
+                        try { await navigator.clipboard.writeText(text); }
+                        catch (error) { UI.copyTextFallback(text, document, dialog); }
+                        copy.textContent = '已复制';
+                    } catch (error) { copy.textContent = '复制失败'; }
+                };
+                if (!dialog.open) dialog.showModal();
             }
 
             // ==================== 侧边栏管理 ====================
@@ -6711,13 +6767,12 @@
 
             async function readApiError(response, request, model, apiKey, fallback) {
                 const body = await API.readResponseText(response, { signal: request.signal, onActivity: request.touch });
-                if (response.status === 429 && API.isGeminiModel(model)) return new Error(API.GEMINI_QUOTA_MESSAGE);
-                let message = `${fallback} (${response.status})`;
-                try {
-                    const payload = JSON.parse(body);
-                    message = (Array.isArray(payload) ? payload[0] : payload)?.error?.message || message;
-                } catch (error) {}
-                return new Error(String(message).split(apiKey).join('[已隐藏密钥]'));
+                let payload;
+                try { payload = JSON.parse(body); } catch (error) {}
+                return API.createResponseError(payload, {
+                    response, apiKey, code:'HTTP_ERROR', fallback:`${fallback} (${response.status})`,
+                    summary:response.status === 429 && API.isGeminiModel(model) ? API.GEMINI_QUOTA_MESSAGE : undefined,
+                });
             }
 
             function recordApiUsage(usage) {
@@ -6795,6 +6850,7 @@
                         signal: request.signal,
                         onActivity: request.touch,
                         onChunk,
+                        apiKey,
                     });
                     recordApiUsage(result.usage);
                     metricUsage=result.usage;
@@ -6803,7 +6859,7 @@
                     const completionError=API.completionError(result,validationOptions);
                     if(completionError)throw completionError;
                     metricStatus='success';
-                    await onDone(result.content, { finishReason: result.finishReason, usage: result.usage, responseInfo:metricInfo });
+                    await onDone(result.content, { finishReason: result.finishReason, usage: result.usage, responseInfo:metricInfo, apiDetails:result.apiDetails, model });
                 } catch (error) {
                     if(!metricInfo&&error.responseInfo)metricInfo={...error.responseInfo,thinking:thinkingMode,format:requestOptions.response_format?.type==='json_object'?'json':'text',outputLimit:requestOptions.max_tokens};
                     error = request.error(error);
@@ -6812,6 +6868,7 @@
                         await onDone(null, { aborted: true, partialContent:error.partialContent||'' });
                         return;
                     }
+                    error.model = model;
                     await onError(error);
                 } finally {
                     recordTaskMetric(overrides.purpose || (appData.activeMode==='room'?'房间正文':'剧情正文'),metricStart,metricUsage,metricStatus,metricInfo);
@@ -7476,8 +7533,7 @@
                         removeStreamingMessage();
                         renderMessages({ preserveScroll: true });
                         updateToolbarButtons();
-                        showToast('错误: ' + error.message, 'error');
-                        console.error('API调用错误:', error);
+                        showStoryGenerationError(error, Boolean(error.partialContent));
                     }
                 );
             }
@@ -7642,7 +7698,7 @@
                         removeStreamingMessage();
                         renderMessages({ preserveScroll: true });
                         updateToolbarButtons();
-                        showToast('错误: ' + error.message, 'error');
+                        showStoryGenerationError(error, Boolean(error.partialContent));
                     }
                 );
             }
@@ -8093,6 +8149,8 @@
             });
 
             function handleInterfaceBack() {
+                const storyError = document.getElementById('storyGenerationError');
+                if (storyError?.open) { storyError.close(); return true; }
                 if(autoBuildUI && Motion.isOpen(autoBuildUI.settings)){autoBuildUI.back();return true;}
                 const incompleteOverlay=document.getElementById('incompleteStoryOverlay');
                 if(incompleteOverlay&&Motion.isOpen(incompleteOverlay)){Motion.setVisible(incompleteOverlay,false);return true;}

@@ -64,6 +64,30 @@
 
     const GEMINI_QUOTA_MESSAGE = 'Gemini 请求达到速率或额度限制（429），请在 Google AI Studio 查看当前项目的可用配额。';
 
+    function diagnosticText(value, apiKey) {
+        if (typeof value !== 'string' && typeof value !== 'number') return '';
+        const text = String(value);
+        return (apiKey ? text.split(apiKey).join('[已隐藏密钥]') : text).trim().slice(0, 2400);
+    }
+
+    function createResponseError(payload, { response, apiKey, fallback, summary, code } = {}) {
+        const entry = Array.isArray(payload) ? payload[0] : payload;
+        const source = entry?.error;
+        const providerMessage = diagnosticText(source?.message ?? source ?? entry?.message, apiKey);
+        const error = new Error(summary || providerMessage || fallback || '模型接口返回了错误。');
+        error.code = code;
+        error.apiDetails = {
+            httpStatus: response?.status,
+            providerCode: diagnosticText(source?.code, apiKey),
+            providerStatus: diagnosticText(source?.status, apiKey),
+            providerType: diagnosticText(source?.type, apiKey),
+            providerMessage,
+            requestId: diagnosticText(entry?.request_id || source?.request_id ||
+                response?.headers?.get('x-request-id') || response?.headers?.get('x-goog-request-id'), apiKey),
+        };
+        return error;
+    }
+
     // The timeout measures silence, not total generation time. SSE heartbeats
     // keep long thinking/writing requests alive without limiting their length.
     function createRequestScope(options = {}) {
@@ -87,8 +111,11 @@
             touch,
             error(cause) {
                 if (!timedOut) return cause;
-                const error = new Error('接口长时间没有响应，请检查网络后重试；本次未自动重复请求。');
+                const error = new Error(`接口长时间没有响应，连续 ${timeoutMs / 1000} 秒未收到数据。`);
+                error.code = 'REQUEST_TIMEOUT';
                 error.partialContent = cause?.partialContent || '';
+                error.responseInfo = cause?.responseInfo;
+                error.apiDetails = cause?.apiDetails;
                 return error;
             },
             dispose() {
@@ -132,10 +159,16 @@
         const decoder = new TextDecoder();
         let buffer = '';
         let eventLines = [];
+        let eventType = '';
         let fullContent = '';
         let reasoningChars = 0;
         let finishReason = null;
         let usage = null;
+        const { apiKey } = options;
+        const apiDetails = {
+            httpStatus: response.status,
+            requestId: diagnosticText(response.headers?.get('x-request-id') || response.headers?.get('x-goog-request-id'), apiKey),
+        };
         let completed = false;
         let reachedEOF = false;
         const cancel = () => { reader.cancel().catch(() => {}); };
@@ -143,32 +176,53 @@
             if (options.signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
         };
         const consumeEvent = () => {
-            if (!eventLines.length || completed) { eventLines = []; return; }
+            const type = eventType;
+            eventType = '';
             const data = eventLines.join('\n').trim();
             eventLines = [];
-            if (!data) return;
+            if (!data || completed) return;
             if (data === '[DONE]') { completed = true; return; }
             let parsed;
             try { parsed = JSON.parse(data); }
-            catch (_) { throw new Error('流式响应格式损坏，本次回复未完整接收'); }
-            if (parsed.error) throw new Error(parsed.error.message || '流式响应中断');
-            const choice = parsed.choices?.[0];
+            catch (_) { throw Object.assign(new Error('流式响应格式损坏，本次回复未完整接收。'), { code: 'STREAM_FORMAT' }); }
+            const entry = Array.isArray(parsed) ? parsed[0] : parsed;
+            if (entry?.error || type === 'error' || entry?.type === 'error') {
+                const payload = entry?.error ? entry : { request_id: entry?.request_id, error: entry };
+                throw createResponseError(payload, { response, apiKey, code: 'STREAM_PROVIDER_ERROR', fallback: '模型接口中断了流式回复。' });
+            }
+            if (!apiDetails.requestId) apiDetails.requestId = diagnosticText(entry?.request_id || entry?.id, apiKey);
+            const choice = entry?.choices?.[0];
             if (typeof choice?.delta?.content === 'string') fullContent += choice.delta.content;
             // Count reasoning without retaining or displaying its private text.
             if (typeof choice?.delta?.reasoning_content === 'string') reasoningChars += choice.delta.reasoning_content.length;
-            if (choice?.finish_reason) finishReason = choice.finish_reason;
-            if (parsed.usage) usage = parsed.usage;
+            if (typeof choice?.finish_reason === 'string' && choice.finish_reason.trim()) {
+                finishReason = choice.finish_reason.trim();
+                apiDetails.finishReason = diagnosticText(finishReason, apiKey);
+                apiDetails.finishMessage = diagnosticText(choice.finish_message ?? choice.finish_details?.message, apiKey);
+            }
+            if (entry?.usage) usage = entry.usage;
         };
         const consumeLine = line => {
             if (line.endsWith('\r')) line = line.slice(0, -1);
             if (!line) { consumeEvent(); return; }
             if (line.startsWith('data:')) eventLines.push(line.slice(5).replace(/^ /, ''));
+            if (line.startsWith('event:')) eventType = line.slice(6).trim();
         };
         options.signal?.addEventListener('abort', cancel, { once: true });
         try {
             checkAbort();
             while (!completed) {
-                const { done, value } = await reader.read();
+                let chunk;
+                try { chunk = await reader.read(); }
+                catch (cause) {
+                    checkAbort();
+                    if (finishReason) break;
+                    throw Object.assign(new Error('接收模型回复时，连接读取失败。'), {
+                        code: 'STREAM_READ_FAILED',
+                        apiDetails: { transportMessage: diagnosticText(cause?.message, apiKey) },
+                    });
+                }
+                const { done, value } = chunk;
                 checkAbort();
                 options.onActivity?.();
                 const previousLength = fullContent.length;
@@ -192,10 +246,14 @@
                 if (done) break;
             }
             if (!finishReason) {
-                throw new Error('连接在回复完成前中断，本次片段未作为完整剧情保存');
+                throw Object.assign(new Error('连接在收到生成结束标记前中断，模型端未提供具体原因。'), {
+                    code: 'STREAM_INCOMPLETE',
+                });
             }
-            return { content: fullContent, finishReason, usage, reasoningChars };
+            return { content: fullContent, finishReason, usage, reasoningChars, apiDetails };
         } catch (error) {
+            const requestId = error.apiDetails?.requestId || apiDetails.requestId;
+            error.apiDetails = { ...apiDetails, ...error.apiDetails, requestId };
             error.partialContent = fullContent;
             error.responseInfo = completionInfo({content:fullContent,finishReason,usage,reasoningChars});
             throw error;
@@ -228,7 +286,13 @@
         let code, message;
         if (info.finishReason !== 'stop' && info.finishReason !== 'length') {
             code = 'RESPONSE_INTERRUPTED';
-            message = '服务端中断了本次生成，未采纳不完整结果，原有内容未改变。';
+            const messages = {
+                insufficient_system_resource: '模型服务资源不足，生成中断。',
+                content_filter: '模型服务因内容过滤而中止生成。',
+                aborted: '模型服务取消了本次生成。',
+                tool_calls: '模型以工具调用结束了本次生成。',
+            };
+            message = messages[info.finishReason] || '模型服务返回了异常的生成结束状态。';
         } else if (!content.trim()) {
             if (info.finishReason === 'length') {
                 const hasReasoning = info.reasoningChars > 0 || info.reasoningTokens > 0;
@@ -252,6 +316,7 @@
         const error = new Error(message);
         error.code = code;
         error.responseInfo = info;
+        error.apiDetails = { finishReason: diagnosticText(result.finishReason, options.apiKey), ...result.apiDetails };
         error.partialContent = content.trim() ? content : '';
         return error;
     }
@@ -312,5 +377,5 @@
     }
 
     return { GEMINI_PROVIDER, GEMINI_QUOTA_MESSAGE, isGeminiModel, prepareChatRequest, setThinkingOptions,
-        createRequestScope, readResponseText, readCompletionStream, completionInfo, completionError, createUsageTracker, createTaskMetrics, createAuxiliaryCache };
+        createRequestScope, createResponseError, readResponseText, readCompletionStream, completionInfo, completionError, createUsageTracker, createTaskMetrics, createAuxiliaryCache };
 });
