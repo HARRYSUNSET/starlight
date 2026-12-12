@@ -15,6 +15,30 @@ function functionBody(name, nextName) {
     return html.slice(start, end);
 }
 
+test('原生导出逐段确认字节数，表情不跨分段，丢失确认时停止', async () => {
+    const download = new Function('window', 'return async ' + functionBody('downloadBackup','commitCandidate').trim().replace(/async$/, '').trim());
+    const parts = [];
+    let bytes = 0;
+    const text = 'a'.repeat(128 * 1024 - 1) + '🌠' + '剧情'.repeat(220000);
+    const plugin = {saveBackup: async part => {
+        assert.equal(part.bytes, bytes);
+        assert.equal(part.token, parts.length ? 'token' : '');
+        assert.equal(part.total, text.length);
+        assert.ok(part.text.length <= 128 * 1024);
+        parts.push(Buffer.from(part.text));
+        bytes += parts.at(-1).length;
+        if (part.offset + part.text.length < text.length) return {token:'token', bytes};
+    }};
+    const run = download({Capacitor:{isNativePlatform:()=>true, Plugins:{StarlightArchive:plugin}}});
+    await run('backup.json',text);
+    assert.equal(Buffer.concat(parts).toString(), text);
+    plugin.saveBackup = async () => ({});
+    await assert.rejects(run('backup.json',text), /分段未完成/);
+    const java = fs.readFileSync(path.join(root,'android/app/src/main/java/com/starlight/app/ArchivePlugin.java'),'utf8');
+    assert.match(java,/call\.getData\(\)\.remove\("text"\)[\s\S]*startActivityForResult/);
+    assert.match(java,/MessageDigest\.isEqual/);
+});
+
 test('内联应用脚本可以通过 JavaScript 语法检查', () => {
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.equal(scripts.length, 1);
@@ -69,10 +93,10 @@ test('作品卡片菜单监听器只在主页渲染器中绑定到卡片自身',
 test('应用版本号在 npm 与 Android 配置中一致', () => {
     const gradle = fs.readFileSync(path.join(root, 'android', 'app', 'build.gradle'), 'utf8');
     const lock = require('../package-lock.json');
-    assert.equal(packageJson.version, '3.7.3');
+    assert.equal(packageJson.version, '3.7.4');
     assert.equal(lock.version, packageJson.version);
     assert.equal(lock.packages[''].version, packageJson.version);
-    assert.match(gradle, /versionCode\s+38\b/);
+    assert.match(gradle, /versionCode\s+39\b/);
     assert.equal(gradle.match(/versionName\s+"([^"]+)"/)?.[1], packageJson.version);
     assert.ok(html.includes('星陽之语 ' + packageJson.version));
 });
