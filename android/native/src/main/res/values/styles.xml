@@ -1,0 +1,19 @@
+<resources>
+    <style name="StarlightLaunch" parent="StarlightDay" />
+    <style name="StarlightDay" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#8921DE</item>
+        <item name="android:colorControlActivated">#8921DE</item>
+        <item name="android:textColorHighlight">#40A625FE</item>
+        <item name="android:windowBackground">#F7F4FD</item>
+    </style>
+    <style name="StarlightNight" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#D197FF</item>
+        <item name="android:colorControlActivated">#D197FF</item>
+        <item name="android:textColorHighlight">#50CA75FF</item>
+        <item name="android:windowBackground">#140E20</item>
+    </style>
+    <style name="SheetMotion">
+        <item name="android:windowEnterAnimation">@anim/sheet_enter</item>
+        <item name="android:windowExitAnimation">@anim/sheet_exit</item>
+    </style>
+</resources>

@@ -1,0 +1,21 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:enableOnBackInvokedCallback="false" android:label="星陽之语" android:icon="@mipmap/launcher"
+        android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:theme="@style/StarlightLaunch">
+        <provider android:name=".MigrationProvider" android:authorities="com.starlight.nativeapp.migration"
+            android:permission="android.permission.MANAGE_DOCUMENTS" android:exported="true"
+            android:grantUriPermissions="true">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER"/></intent-filter>
+        </provider>
+        <activity android:name="com.starlight.nativeapp.LibraryActivity"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|uiMode"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

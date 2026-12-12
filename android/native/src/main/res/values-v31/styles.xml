@@ -1,0 +1,6 @@
+<resources>
+    <style name="StarlightLaunch" parent="StarlightDay">
+        <item name="android:windowSplashScreenBackground">#F7F4FD</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/blank_launch</item>
+    </style>
+</resources>
